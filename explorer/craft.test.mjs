@@ -60,6 +60,25 @@ test('blind trials use one per cell, span stacks, collect once and sync returned
   assert.equal(bot._client.listenerCount('set_slot'), 0)
 })
 
+test('a survival warning finishes the current click and restores inputs without taking a partial preview', async () => {
+  const bot = fixture(([cell]) => cell ? new Item(2, 4) : null)
+  const result = await tryGrid(bot, [input, input, null, null], null, () => bot.clicks.length > 0)
+  assert.equal(result, 'Layout stopped to recover')
+  assert.equal(bot.inventory.slots[36].count, 3)
+  assert.ok(!bot.clicks.includes(0))
+  assert.equal(bot.inventory.selectedItem, null)
+})
+
+test('an unknown menu or a stale handle cannot receive a grid click', async () => {
+  const bot = fixture()
+  const chest = windows.createWindow(1, 'minecraft:generic_9x3', 'Example')
+  const grid = windows.createWindow(2, 'minecraft:crafting', 'Different')
+  Object.assign(bot, {currentWindow: chest})
+  await assert.rejects(tryGrid(bot, [input, ...Array(8).fill(null)], chest), /not clear/)
+  await assert.rejects(tryGrid(bot, [input, ...Array(8).fill(null)], grid), /not clear/)
+  assert.deepEqual(bot.clicks, [])
+})
+
 test('no space for the output leaves the ingredients untouched', async () => {
   const bot = fixture(([cell]) => cell ? new Item(2, 4) : null)
   const inv = bot.inventory

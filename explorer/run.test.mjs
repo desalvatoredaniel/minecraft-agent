@@ -4,7 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { openVault, readIntention } from './vault.mjs'
-import { explore } from './run.mjs'
+import { backgroundResearch, explore } from './run.mjs'
+import { choose, newMemory } from './mind.mjs'
+import { beginStudy } from './science.mjs'
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pip-'))
@@ -15,6 +17,11 @@ function fixture(t) {
   const control = (mode, focus = 'balanced') =>
     write('Intention', '---\nmode: ' + mode + '\nfocus: ' + focus + '\n---\nMy own notes.\n')
   const vault = openVault(root)
+  const load = vault.load
+  vault.load = () => {
+    const saved = load()
+    return saved.steps ? saved : newMemory(7)
+  }
   const options = {vault, signal: new AbortController().signal, wait: async () => {}, log: () => {}}
   const view = {pos: [1, 3, 2], health: 20, yaw: 0, wet: false, blocks: [], drops: [], inventory: {}}
   const actions = []
@@ -58,7 +65,9 @@ test('live focus changes steer the next action, pause disconnects and stop preve
     if (tick === 3) control('stop')
     assert.ok(tick <= 3)
   }})
-  assert.deepEqual(actions.map(a => a.kind), ['walk', 'craft'])
+  assert.equal(actions.length, 2)
+  assert.equal(actions[1].kind, 'craft')
+  assert.equal(options.vault.load().recent.at(-1).decision.focus, 'craft')
   assert.deepEqual(counts(), [2, 2])
   assert.match(read('Intention'), /My own notes/)
   assert.match(read('Thinking'), /Stopped/)
@@ -70,10 +79,17 @@ test('the vault is the next session’s input, with linked evidence and no old b
   view.blocks.push({name: 'symbol', pos: [1, 1, 1], distance: 7})
   await explore({...options, join, limit: 1})
   const second = openVault(root)
-  assert.equal(second.load().steps, 1)
+  const saved = second.load()
+  assert.equal(saved.steps, 1)
+  const expected = choose(structuredClone(saved), view)
   await explore({...options, vault: second, join, limit: 1})
-  assert.deepEqual(actions.map(a => a.kind), ['walk', 'jump'])
-  assert.equal(second.load().steps, 2)
+  assert.deepEqual(actions[1], expected.action)
+  const resumed = second.load()
+  assert.equal(resumed.steps, 2)
+  assert.equal(resumed.model.trained, 2)
+  assert.deepEqual(resumed.recent.at(-1).decision, expected.decision)
+  assert.ok(resumed.model.weights !== saved.model.weights)
+  assert.match(read('Learning'), /2 measured outcomes/)
   assert.match(read('Journal/Journal 00001'), /## Step 1[\s\S]*## Step 2/)
   assert.ok(read('Discoveries').includes('[[Journal 00001#Step 1\\|step 1]]'))
   assert.doesNotMatch(read('Memory'), /boat/)
@@ -96,8 +112,10 @@ test('a lost connection is not a failed experiment, deaths are remembered, and n
     }
     await explore({...options, join: reconnect, limit: 2})
     assert.deepEqual(counts(), [2, 2])
-    assert.notEqual(tried[0], tried[1])
     const memory = options.vault.load()
+    assert.equal(tried.length, 2)
+    assert.notEqual(memory.recent[0].key, memory.recent[1].key)
+    assert.equal(memory.model.trained, message === 'death' ? 2 : 1)
     const trial = memory.trials[memory.recent[0].key]
     if (message === 'death') assert.equal(trial.harm, 1)
     else assert.equal(trial, undefined)
@@ -125,4 +143,87 @@ test('longer runs roll over pages and keep a bounded recent trail', async t => {
   assert.doesNotMatch(read('Journal/Journal 00001'), /## Step 101/)
   assert.match(read('Journal/Journal 00002'), /## Step 101/)
   assert.equal(options.vault.load().recent.length, 8)
+})
+
+test('research resumes the same question after restart and honors a stop edit while planning', async t => {
+  const {root, read, control, options, join, actions} = fixture(t)
+  let plans = 0
+  const research = (memory, view, signal) => beginStudy(memory, view, signal, async choices => {
+    plans++
+    return {index: choices.findIndex(q => q.family === 'survey'), question: 'Can I see something new?', expect: true, reflection: ''}
+  })
+  await explore({...options, research, join, limit: 1})
+  await explore({...options, vault: openVault(root), research, join, limit: 1})
+  assert.equal(plans, 1)
+  assert.match(read('Questions'), /Can I see something new/)
+  assert.match(read('Journal/Journal 00001'), /Can I see something new/)
+  const before = actions.length
+  await explore({...options, vault: openVault(root), join, limit: 20, research: () => control('stop')})
+  assert.equal(actions.length - before, 6)
+  assert.match(read('Questions'), /Study 1/)
+})
+
+test('a legacy checkpoint starts fresh at the next step and a damaged model cannot silently reset', async t => {
+  const {write, read, root, join, options} = fixture(t)
+  const old = {version: 1, steps: 18, trials: {}, recent: [], places: {}, sightings: {unknown: {first: 2, pos: [1, 2, 3]}}}
+  write('Memory', '# Memory\n\n```json\n' + JSON.stringify(old) + '\n```\n')
+  await explore({...options, join, limit: 1})
+  const {model} = openVault(root).load()
+  assert.equal(model.start, 19)
+  assert.equal(model.trained, 1)
+  assert.ok(!model.seen.includes('unknown'))
+  write('Memory', read('Memory').replace(model.weights, 'broken'))
+  assert.throws(() => openVault(root).load(), /Invalid model/)
+})
+
+test('the action model keeps playing while one language request runs and starts a study only after handoff', async t => {
+  const {options, join, actions, read} = fixture(t)
+  let requests = 0, resume
+  const deferred = new Promise(resolve => { resume = resolve })
+  const research = backgroundResearch(async (proposal, view, signal) => {
+    requests++
+    assert.equal(proposal.model.weights, undefined)
+    await deferred
+    await beginStudy(proposal, view, signal, async options => ({
+      index: options.findIndex(q => q.family === 'survey'), question: 'What can I find here?', expect: true, reflection: ''
+    }))
+  })
+  const wait = async () => {
+    if (actions.length === 3) {
+      assert.equal(requests, 1)
+      assert.equal(options.vault.load().lab.active, undefined)
+      assert.match(read('Thinking'), /exploring freely/)
+      resume()
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  }
+  await explore({...options, join, research, wait, limit: 5})
+  const memory = options.vault.load()
+  assert.equal(memory.model.trained, 5)
+  assert.equal(requests, 1)
+  assert.equal(memory.lab.active.start, 4)
+  assert.deepEqual(memory.lab.active.trials.map(t => t.step), [4, 5])
+  assert.match(read('Questions'), /What can I find here/)
+})
+
+test('a stale proposal never steers Pip after the item is gone, a stop, or an extended pause', async () => {
+  for (const reason of ['spent', 'stopped', 'old']) {
+    let now = 5, attempts = 0
+    const controller = new AbortController()
+    const memory = newMemory(14)
+    const view = {inventory: {x: 1}, wet: false, blocks: [], drops: []}
+    const research = backgroundResearch(async proposal => {
+      attempts++
+      proposal.lab.active = {family: 'combine', item: 'x', start: 1}
+    }, () => now)
+    research(memory, view, controller.signal)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(memory.lab.active, undefined)
+    if (reason === 'spent') delete view.inventory.x
+    if (reason === 'old') now = 40000
+    if (reason === 'stopped') controller.abort()
+    research(memory, view, controller.signal)
+    assert.equal(attempts, reason === 'stopped' ? 1 : 2)
+    assert.equal(memory.lab.active, undefined)
+  }
 })

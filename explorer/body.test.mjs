@@ -69,6 +69,20 @@ test('turns change the field of view and distance limits hold without occlusion'
   assert.equal(sense(bot).blocks[0].name, 'behind')
 })
 
+test('only visible monsters can be approached with the attack control, never players, passive creatures or stale IDs', async () => {
+  const {bot, wall} = scene()
+  const mob = {type: 'mob', kind: 'Hostile mobs', name: 'x', id: 4, position: new Vec3(.5, 1, -1), height: 2}
+  bot.entities[4] = mob
+  bot.entities[6] = {...mob, id: 6, type: 'player'}
+  bot.entities[7] = {...mob, id: 7, kind: 'Passive mobs'}
+  bot.entities[8] = {...mob, id: 8, position: new Vec3(.5, 1, -4)}
+  wall(-2, 'stone')
+  const seen = sense(bot).creatures
+  assert.deepEqual(seen.map(e => e.id), [4])
+  delete bot.entities[4]
+  assert.match(await perform(bot, {kind: 'attack', target: seen[0]}), /out of reach/)
+})
+
 test('a missing pose during respawn never enters the raycaster', () => {
   const { bot } = scene()
   bot.world.raycast = () => assert.fail('invalid ray')
@@ -123,6 +137,41 @@ test('mining empties the hand and only counts a server update at the chosen targ
   bot.dig = async () => { throw Error('Digging aborted') }
   assert.equal(await perform(bot, action), 'Digging stopped')
   assert.deepEqual(bot._client.eventNames(), [])
+})
+
+test('only a confirmed, in-view, unoccluded attachment remains available to use', async () => {
+  const {bot, wall} = scene()
+  wall(-4, 'support')
+  const block = sense(bot).blocks.find(b => b.pos.toString() === '0,2,-4')
+  assert.ok(block)
+  const events = new EventEmitter()
+  bot.on = events.on.bind(events)
+  bot.off = events.off.bind(events)
+  bot.equip = async item => { bot.heldItem = item }
+  const read = bot.blockAt
+  const attachment = {position: new Vec3(0, 0, 0), name: 'x', shapes: []}
+  bot.blockAt = pos => attachment.position.equals(pos) ? attachment : read(pos)
+  bot.placeBlock = async (target, face) => {
+    const position = target.position.plus(face)
+    attachment.position = position
+    events.emit('blockPlaced', {position, name: 'empty'}, attachment)
+  }
+  const see = () => sense(bot).blocks.some(b => b.name === 'x')
+  assert.equal(see(), false)
+  assert.equal(await perform(bot, {kind: 'place', target: block, item: 'x'}), 'Placement observed')
+  assert.equal(events.listenerCount('blockPlaced'), 0)
+  assert.equal(see(), true)
+  bot.entity.yaw = Math.PI
+  assert.equal(see(), false)
+  bot.entity.yaw = 0
+  bot.entity.position.z = 4.5
+  assert.equal(see(), false)
+  bot.entity.position.z = .5
+  attachment.name = 'different'
+  assert.equal(see(), false)
+  attachment.name = 'x'
+  wall(-1, 'wall')
+  assert.equal(see(), false)
 })
 
 test('placement uses only an inventory item and visible face within reach', async () => {

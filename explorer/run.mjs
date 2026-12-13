@@ -4,18 +4,26 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import mineflayer from 'mineflayer'
 import { sense, perform } from './body.mjs'
-import { tryGrid } from './craft.mjs'
-import { choose, learn } from './mind.mjs'
+import { canTest, choose, learn } from './mind.mjs'
 import { openVault } from './vault.mjs'
 import { startWorld } from './world.mjs'
+import { startWatch } from './watch.mjs'
+import { recorder, audience, reflectAtDawn } from './record.mjs'
+import { beginStudy } from './science.mjs'
+import { trackVitals, warning, recallSafety, newSafety } from './survival.mjs'
+import { trackAdventure } from './adventure.mjs'
+import { pastDays, recordedSteps, sunrise } from './review.mjs'
+import { previousGoals } from './goals.mjs'
 
-function connect(port) {
+function connect(port, watch) {
   const bot = mineflayer.createBot({
     username: 'Pip', host: '127.0.0.1', port, auth: 'offline', version: '1.16.5',
     plugins: {craft: false, creative: false}, logErrors: false
   })
   const session = new AbortController()
   const {signal} = session
+  const vitals = trackVitals(bot)
+  let adventure
   for (const event of /** @type {const} */ (['error', 'end', 'kicked', 'death'])) {
     bot.on(event, () => session.abort(Error(event)))
   }
@@ -38,24 +46,76 @@ function connect(port) {
     ready: () => bounded(async () => {
       await new Promise(resolve => bot.once('spawn', () => resolve(undefined)))
       await bot.waitForChunksToLoad()
+      adventure = trackAdventure(bot)
       await bot.waitForTicks(8)
-    }, 30000),
-    observe() {
       signal.throwIfAborted()
-      return sense(bot)
+      watch?.attach(bot)
+    }, 30000),
+    observe(consume = false) {
+      signal.throwIfAborted()
+      const view = sense(bot)
+      // Stamp journal entries with the world's clock, separately from the
+      // inputs to the neural network.
+      return {...view, ...vitals.read(consume), ...adventure.read(consume),
+        day: bot.time.day == null ? undefined : bot.time.day + 1, tick: bot.time.timeOfDay}
     },
-    act: action => bounded(() => action.kind === 'craft' ? tryGrid(bot, action.grid) : perform(bot, action), 16000),
+    act: action => bounded(() => {
+      vitals.read(true)
+      return perform(bot, action, vitals.interrupted)
+    }, 16000),
+    settle: ms => bounded(async () => vitals.rest(ms), 1500),
+    vitals: vitals.read,
     close() {
+      vitals.close()
+      adventure?.close()
+      session.abort(Error('closed'))
+      watch?.attach(null)
       bot.clearControlStates?.()
       bot.end('Resting')
     }
   }
 }
 
-export async function explore({vault, join, signal, limit = Infinity, wait = ms => sleep(ms), log = console.log}) {
+// Let the action model continue to explore throughout a local model request.
+// Only this synchronous handoff can introduce a question into live memory.
+// The pending request owns a copy of the lab and never gets the live weights.
+export function backgroundResearch(prepare = beginStudy, now = Date.now) {
+  let busy = false, ready
+  return (memory, view, signal) => {
+    if (signal.aborted || memory.version !== 2 || memory.lab?.active || busy || warning(memory, view)) return
+    const lab = memory.lab ??= {history: []}
+    const last = lab.history.at(-1)
+    if (ready) {
+      const {proposal, from, requested} = ready
+      ready = undefined
+      const prior = proposal.lab.history.at(-1)
+      const question = proposal.lab.active
+      if (question && (memory.survival?.lastAlarm ?? 0) <= from && prior?.start === last?.start && now() - requested < 30000 &&
+          memory.steps >= from && memory.steps - from <= 12 && canTest(question, view, memory)) {
+        if (last && prior?.reflection) last.reflection = prior.reflection
+        lab.active = {...question, start: memory.steps + 1}
+        return
+      }
+    }
+    const requested = now(), from = memory.steps
+    const proposal = {version: memory.version, steps: from, model: {start: memory.model.start},
+      recent: memory.recent, trials: memory.trials, grids: memory.grids, lab: structuredClone(lab)}
+    busy = true
+    prepare(proposal, view, signal).then(() => {
+      if (!signal.aborted) ready = {proposal, from, requested}
+      busy = false
+    }, () => { busy = false })
+  }
+}
+
+export async function explore({vault, join, signal, watch = null, research = null, limit = Infinity, wait = ms => sleep(ms), log = console.log}) {
   let connection, completed = 0, failures = 0, paused = false
   let memory = vault.load()
   let view
+  function show(status, observation, choice = null) {
+    vault.show(memory, status, observation, choice)
+    watch?.publish(memory, status, observation, choice)
+  }
   try {
     while (!signal.aborted && completed < limit) {
       const {mode, focus} = vault.intention()
@@ -63,7 +123,7 @@ export async function explore({vault, join, signal, limit = Infinity, wait = ms 
       if (mode === 'pause') {
         connection?.close()
         connection = undefined
-        if (!paused) vault.show(memory, 'Paused · ' + focus, view)
+        if (!paused) show('Paused · ' + focus, view)
         paused = true
         await wait(1000)
         continue
@@ -79,41 +139,77 @@ export async function explore({vault, join, signal, limit = Infinity, wait = ms 
         }
         before = connection.observe()
         deciding = true
+        sunrise(memory, before, focus)
+        if (research && focus === 'balanced' && !memory.lab?.active && !warning(memory, before)) {
+          await research(memory, before, signal)
+          const settings = vault.intention()
+          if (signal.aborted || settings.mode !== 'run' || settings.focus !== focus) continue
+          // My pose may have changed while the local language model ran.
+          deciding = false
+          before = connection.observe()
+          deciding = true
+        }
         choice = choose(memory, before, focus)
-        vault.show(memory, 'Exploring · ' + focus, before, choice)
+        if (research && focus === 'balanced' && !choice.study && !choice.goal && !choice.decision.safety) choice.decision.researching = true
+        show('Exploring · ' + (choice.decision.safety ? 'recovering' : focus), before, choice)
         deciding = false
         result = await connection.act(choice.action)
-        after = connection.observe()
+        await connection.settle?.(choice.decision.safety ? 0 : 500)
+        after = connection.observe(true)
       } catch (error) {
+        const final = connection?.vitals?.()
         connection?.close()
         connection = undefined
         if (deciding) throw error
         const death = error.message === 'death'
         const message = death ? 'I died. Rejoining' : 'Attempt interrupted. Reconnecting'
         if (choice) {
-          learn(memory, before, choice, death ? 'death' : 'interrupted', null)
+          const entry = learn(memory, before, choice, death ? 'death' : 'interrupted', null, final)
           vault.record(memory, before, choice, null)
+          watch?.publish(memory, message, before, choice, entry)
           completed++
         }
         log(message, error.message)
-        vault.show(memory, message, before)
+        show(message, before)
         // A fresh spawn and inventory observation must precede any new action.
         if (!signal.aborted && completed < limit) await wait(Math.min(15000, 1000 * 2 ** Math.min(4, failures++)))
         continue
       }
       const entry = learn(memory, before, choice, result, after)
       vault.record(memory, before, choice, after)
+      watch?.publish(memory, 'Exploring · ' + (memory.survival?.alert ? 'recovering' : focus), after, choice, entry)
       failures = 0
       view = after
       completed++
       log(entry.step, entry.key, entry.result, entry.changes.join(', '), after.pos.join(','))
-      await wait(500)
+      if (!connection.settle) await wait(memory.survival?.alert ? 0 : 500)
     }
-    vault.show(memory, 'Stopped', view)
+    show('Stopped', view)
     return completed
   } finally {
     connection?.close()
   }
+}
+
+// Bootstrap once from actual recordings of this same notebook. Do not copy
+// labels, predictions, or evidence from before online learning began.
+export function priorSafety(root, memory) {
+  if (memory.survival || !memory.model?.trained) return
+  const dir = path.join(root, 'runs/explorer/recordings')
+  if (!fs.existsSync(dir)) return
+  const state = newSafety()
+  for (const name of fs.readdirSync(dir).filter(n => /^Day \d+$/.test(n)).sort().slice(-12)) {
+    const file = path.join(dir, name, 'events.jsonl')
+    if (!fs.existsSync(file)) continue
+    const events = []
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+      if (!/"type":"(reset|begin|end|pose)"/.test(line)) continue
+      try { events.push(JSON.parse(line)) } catch { /* Ignore torn rows. */ }
+    }
+    recallSafety(state, events, memory.model.start, memory.steps)
+  }
+  state.importedThrough = memory.steps
+  return state
 }
 
 async function main() {
@@ -141,12 +237,22 @@ async function main() {
       stop()
     }
   })
+  let watch
   try {
+    const viewer = await startWatch().catch(error => {
+      console.warn('Live viewer unavailable:', error.message)
+      return null
+    })
+    if (viewer) console.log('Watch Pip at', viewer.origin)
+    watch = audience(viewer, recorder(root, undefined, reflectAtDawn))
     console.log('Follow Pip in', path.join(dir, 'Thinking.md'))
-    const vault = openVault(dir)
-    await explore({vault, join: () => connect(port), signal, limit: args.length ? Number(args[1]) : Infinity})
+    const vault = openVault(dir, memory => ({survival: priorSafety(root, memory), calendar: pastDays(root, memory),
+      goals: previousGoals(memory, recordedSteps(root, memory))}))
+    await explore({vault, watch, research: backgroundResearch(), join: () => connect(port, watch), signal,
+      limit: args.length ? Number(args[1]) : Infinity})
     if (failed) throw Error('Local Minecraft server exited unexpectedly')
   } finally {
+    watch?.close()
     stop()
     await server.stop()
   }

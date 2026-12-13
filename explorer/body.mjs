@@ -1,4 +1,5 @@
 import { Vec3 } from 'vec3'
+import { gridSize, tryGrid } from './craft.mjs'
 
 const rad = Math.PI / 180
 const range = 10
@@ -10,6 +11,28 @@ const rounded = n => Math.round(n * 100) / 100
 const vector = ([x, y, z]) => new Vec3(x, y, z)
 const coords = p => p.toArray().map(rounded)
 const nearFirst = (a, b) => a.distance - b.distance
+const contacts = new WeakMap()
+
+// Some visible attachments have no collision shape, so a collision ray
+// alone cannot find them. Remember the last few confirmed hand contacts.
+// Recheck gaze, reach, occlusion and identity before exposing any of them.
+function attachments(bot, eyes, blocks) {
+  for (const {pos, face, name} of contacts.get(bot) ?? []) {
+    if (blocks.has(pos.toString())) continue
+    const point = pos.offset(.5, .5, .5).minus(face.scaled(.48))
+    const delta = point.minus(eyes)
+    const distance = delta.norm()
+    if (!distance || distance > 4) continue
+    const pitch = Math.asin(delta.y / distance) / rad
+    const angle = Math.atan2(-delta.x, -delta.z) - bot.entity.yaw
+    if (Math.cos(angle) < Math.cos(halfWidth * rad) || pitch < elevations[0] || pitch > elevations.at(-1)) continue
+    const hit = bot.world.raycast(eyes, delta.normalize(), distance)
+    if (hit && eyes.distanceTo(hit.intersect) < distance) continue
+    const current = bot.blockAt(pos)
+    if (current?.name !== name || current.shapes?.length !== 0) continue
+    blocks.set(pos.toString(), {pos: pos.toArray(), name, face: face.toArray(), distance: rounded(distance)})
+  }
+}
 
 // Sweep a narrow set of rays around the current heading, looking up and down.
 // Only the first collision along each ray enters the observation.
@@ -32,6 +55,7 @@ function visibleBlocks(bot, eyes) {
       })
     }
   }
+  attachments(bot, eyes, blocks)
   return [...blocks.values()].sort(nearFirst)
 }
 
@@ -56,6 +80,26 @@ function visibleDrops(bot, eyes) {
   return drops.sort(nearFirst)
 }
 
+// The operator enabled attacks on monsters only. The client category is an
+// actuator boundary. No creature-specific tactics or stats enter the model.
+function creatures(bot, eyes) {
+  const visible = []
+  for (const entity of Object.values(bot.entities)) {
+    if (entity === bot.entity || entity.isValid === false || entity.type !== 'mob' ||
+        entity.kind !== 'Hostile mobs' || !entity.position || !Number.isFinite(entity.height)) continue
+    const point = entity.position.offset(0, entity.height * .55, 0)
+    const delta = point.minus(eyes)
+    const distance = delta.norm()
+    if (!distance || distance > range) continue
+    const angle = Math.atan2(-delta.x, -delta.z) - bot.entity.yaw
+    if (Math.cos(angle) < Math.cos(halfWidth * rad)) continue
+    const hit = bot.world.raycast(eyes, delta.normalize(), distance)
+    if (hit && eyes.distanceTo(hit.intersect) < distance) continue
+    visible.push({id: entity.id, name: entity.name, pos: coords(point), distance: rounded(distance)})
+  }
+  return visible.sort(nearFirst)
+}
+
 export function sense(bot) {
   const { position, eyeHeight, yaw, isInWater } = bot.entity
   // During a world transition the client can briefly have an invalid pose.
@@ -64,12 +108,14 @@ export function sense(bot) {
     throw new Error('Waiting for a valid player position')
   }
   const eyes = position.offset(0, eyeHeight, 0)
+  const encounters = creatures(bot, eyes)
   const inventory = {}
   for (const { name, count } of bot.inventory.items()) inventory[name] = (inventory[name] ?? 0) + count
   return {
     pos: coords(position), yaw: rounded((yaw / rad % 360 + 360) % 360) % 360,
     health: bot.health, wet: Boolean(isInWater), inventory,
-    blocks: visibleBlocks(bot, eyes), drops: visibleDrops(bot, eyes)
+    blocks: visibleBlocks(bot, eyes), drops: visibleDrops(bot, eyes),
+    ...(encounters.length ? {creatures: encounters} : {})
   }
 }
 
@@ -80,13 +126,19 @@ async function move(bot, kind, ticks) {
   return 'Held movement controls'
 }
 
-async function mine(bot, block, face) {
+async function emptyHand(bot) {
   if (bot.heldItem) {
     // Mineflayer's unequip can discard the held stack if all slots are full.
     if (bot.inventory.firstEmptyInventorySlot() == null) return 'No room to empty my hand'
     await bot.unequip('hand')
     if (bot.heldItem) return 'Could not empty my hand'
   }
+}
+
+async function mine(bot, block, face, interrupted) {
+  const skipped = await emptyHand(bot)
+  if (skipped) return skipped
+  if (interrupted()) return 'Digging stopped'
   // Mineflayer predicts an empty cell on its own dig timer. Count only a
   // server update for this exact target as evidence that it changed.
   let changed = false
@@ -116,18 +168,75 @@ async function place(bot, block, face, name) {
   await bot.equip(item, 'hand')
   if (bot.heldItem?.name !== name) return 'Could not hold that item'
   bot.setControlState('sneak', true)
+  const placed = (old, next) => {
+    if (!next?.position.equals(block.position.plus(face)) || next.shapes?.length !== 0 || old?.name === next.name) return
+    const recent = (contacts.get(bot) ?? []).filter(x => !x.pos.equals(next.position))
+    contacts.set(bot, [{pos: next.position.clone(), face: face.clone(), name: next.name}, ...recent.slice(0, 7)])
+  }
+  bot.on?.('blockPlaced', placed)
   try {
     await bot.placeBlock(block, face)
     return 'Placement observed'
   } catch (error) {
     if (error.message.startsWith('Server refused to place')) return 'Placement refused'
     throw error
+  } finally { bot.off?.('blockPlaced', placed) }
+}
+
+// Empty-hand use is a single right click. Observe a server state change or
+// loaded window. Do not click a slot in an unknown interface or read its title.
+async function use(bot, block, face, grid, interrupted) {
+  if (bot.currentWindow || bot.inventory.selectedItem) throw Error('Unexpected open inventory')
+  const skipped = await emptyHand(bot)
+  if (skipped) return skipped
+  if (interrupted()) return 'Use stopped to recover'
+  let opened = bot.currentWindow
+  const observe = menu => { opened = menu }
+  bot.on('windowOpen', observe)
+  try {
+    await bot.activateBlock(block, face)
+    await bot.waitForTicks(6)
+    if (bot.currentWindow && bot.currentWindow !== opened) throw Error('Window contents unconfirmed')
+    if (!opened || opened !== bot.currentWindow) {
+      if (grid) return 'Grid no longer available'
+      const after = bot.blockAt(block.position)
+      return after && after.stateId !== block.stateId ? 'State changed after use' : 'No visible response'
+    }
+    if (gridSize(opened) !== 3) return grid ? 'Grid no longer available' : 'An interface opened'
+    if (!grid) return 'Opened a 3×3 grid'
+    return await tryGrid(bot, grid, opened, interrupted)
+  } finally {
+    bot.off('windowOpen', observe)
+    if (opened && bot.currentWindow === opened && !opened.selectedItem) await bot.closeWindow(opened)
   }
 }
 
-async function attempt(bot, action) {
+async function attempt(bot, action, interrupted) {
   const { kind, target, degrees } = action
   switch (kind) {
+    case 'attack': {
+      const seen = () => sense(bot).creatures?.find(e => e.id === target.id && e.name === target.name && e.distance <= 3)
+      if (!seen()) return 'Creature out of reach'
+      const skipped = await emptyHand(bot)
+      if (skipped) return skipped
+      const creature = bot.entities[target.id]
+      if (!creature || !seen()) return 'Creature out of reach'
+      await bot.lookAt(creature.position.offset(0, creature.height * .55, 0))
+      if (!seen() || bot.entities[target.id] !== creature || bot.heldItem) return 'Creature out of reach'
+      let hurt = false, dead = false
+      const hit = e => { if (e === creature) hurt = true }
+      const fell = e => { if (e === creature) dead = true }
+      bot.on('entityHurt', hit)
+      bot.on('entityDead', fell)
+      try {
+        bot.attack(creature)
+        await bot.waitForTicks(10)
+        return dead && hurt ? 'Creature fell after contact' : hurt ? 'Creature took a hit' : 'No hit observed'
+      } finally {
+        bot.off('entityHurt', hit)
+        bot.off('entityDead', fell)
+      }
+    }
     case 'turn':
       if (!Number.isFinite(degrees) || Math.abs(degrees) > 180) return 'Invalid turn'
       await bot.look(bot.entity.yaw + degrees * rad, 0)
@@ -143,26 +252,31 @@ async function attempt(bot, action) {
       const delta = point.minus(bot.entity.position)
       return move(bot, kind, Math.min(14, Math.ceil(Math.hypot(delta.x, delta.z) * 4)))
     }
-    case 'mine': case 'place': {
+    case 'use': case 'craft': case 'mine': case 'place': {
       const hit = sense(bot).blocks.find(b => b.name === target.name &&
         b.pos.join() === target.pos.join() && b.face.join() === target.face.join())
       if (!hit || hit.distance > 4) return 'Target no longer visible or in reach'
       const block = bot.blockAt(vector(hit.pos))
       const face = vector(hit.face)
-      return kind === 'mine' ? mine(bot, block, face) : place(bot, block, face, action.item)
+      if (!block || block.name !== target.name) return 'Target no longer visible or in reach'
+      if (kind === 'mine') return mine(bot, block, face, interrupted)
+      if (kind === 'place') return place(bot, block, face, action.item)
+      return use(bot, block, face, kind === 'craft' ? action.grid : null, interrupted)
     }
     default: throw new Error('Unknown motor action')
   }
 }
 
-export async function perform(bot, action) {
+export async function perform(bot, action, interrupted = () => false) {
   let result
   try {
-    result = await attempt(bot, action)
+    if (action.kind === 'craft' && !action.target) return await tryGrid(bot, action.grid, null, interrupted)
+    if (bot.currentWindow) throw Error('Unexpected open interface')
+    result = await attempt(bot, action, interrupted)
   } finally {
     bot.clearControlStates()
   }
   // Let inertia and server updates settle before sampling the next observation.
-  if (action.kind !== 'mine') await bot.waitForTicks(6)
+  if (!['mine', 'use', 'craft'].includes(action.kind) && !interrupted()) await bot.waitForTicks(6)
   return result
 }

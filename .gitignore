@@ -125,3 +125,7 @@ optimization/seed-route.svg
 
 # Local Obsidian gameplay notebook
 Minecraft Field Notes/
+
+# Local browser verification
+.playwright-cli/
+output/playwright/

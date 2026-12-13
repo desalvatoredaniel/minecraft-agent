@@ -1,48 +1,83 @@
-# First Contact
+# First Contact · Pip
 
-Pip is a local Minecraft Java explorer with a blank notebook. It picks one experiment, does it, measures what changed and reads the notebook again before deciding. There is no end goal. Open **Minecraft Field Notes** as an Obsidian vault and start with **First Contact/Thinking.md** to follow along.
+Pip explores one persistent Minecraft Java world, learns from the feedback it receives and leaves a record of its experiments in Obsidian. The [public spectator page](https://danieldesalvatore.com/pip/) has an event timeline, a discovery index and [a diary at sunrise](https://danieldesalvatore.com/pip/#diary). All action selection and training run locally.
 
-## Run
+## Start a session
 
-Use Node.js 22 or later and Java 17. Put your vanilla Java Edition 1.16.5 server at `server/server.jar`. The launcher requires your existing acceptance in `server/eula.txt`. It never accepts the EULA for you. Set `MC_JAVA_HOME` if Java is outside Homebrew's OpenJDK 17 location and your PATH.
+Use Node.js 22 or later, Java 17 and a legally obtained vanilla Java Edition 1.16.5 server. Put the server at `server/server.jar`. The launcher checks for your existing EULA acceptance in `server/eula.txt`. Set `MC_JAVA_HOME` to the JDK home if Java is outside the Homebrew OpenJDK 17 location and your PATH. Install Chrome for the local camera, site checks and video rendering. The pinned npm dependencies include FFmpeg.
 
 ```sh
 npm ci
 npm start
 ```
 
-The same launcher is available as **First Contact • Explore** in VS Code. It starts an offline, loopback-only server at `127.0.0.1:25589` with a new random Survival world on Peaceful. A matching local Java client can join under a different player name. Interacting with Pip or the world can affect its experiments.
+The VS Code launcher is **First Contact • Explore**. The offline Survival server binds only to `127.0.0.1:25589` on Easy with monsters enabled. Keep it private. A matching local client can join under a different name, which can influence Pip's experiments. Use `npm start -- --steps 20` for a bounded run. Ctrl+C saves and exits. Restarting resumes the world and notebook. If Java exits or the machine shuts down, restart Pip and any separate publishing processes.
 
-Pip keeps going while the process is running. Use Ctrl+C to save and exit, or `npm start -- --steps 20` for a short session. Restarting resumes the same player, world and notebook. The player reconnects after a lost connection or death. If Java or the computer stops, run the launcher again. No login service or remote model is required.
+Open the [local spectator](http://127.0.0.1:3078/) to follow Pip’s goal, questions, predictions and results. The spectator shows a reconstructed view with health, food and hotbar. Game sounds are synthesized from events. The camera uses no microphone, webcam or desktop capture.
 
-## In Obsidian
+## How Pip learns
 
-| Note inside First Contact | What it does |
+- **What Pip gets.** Mineflayer supplies controls, physics and structured observations. Pip samples nearby surfaces with short sight lines, senses movement, inventory, injury and nearby entities, and tries actions including use and placement. The inventory grid starts small. An observed interaction can reveal more input cells. Pip places candidate inputs, checks the server preview, takes a result or returns the inputs and measures what changed. There are no recipe lookups, supplied seed, routes, item meanings or required game milestones.
+- **What learns from scratch.** A small network with 512 sparse inputs, 24 hidden units and three outputs learns action value, the chance of a visible effect and the chance of an inventory gain. It trains online and revisits recent samples. Its weights, random generator and evidence persist. Humans designed the controls, sensory features, reward signals, emergency responses and kinds of questions Pip can ask. This is a structured learning experiment. Pip does not learn perception from pixels.
+- **How it picks a goal.** Pip uses its own history of gains, patterns, interactions and losses to propose goals. It can try a remembered sequence, test an unfamiliar combination, repeat a finding under different conditions or try to stay alive longer. A goal may continue into the next day. A quarter of safe goal draws reserve room for free exploration. Stalled goals can be put aside. A change after an action is evidence of an association and can be coincidental.
+- **What the language model does.** If Ollama is already serving `qwen3:8b` on the local loopback interface, this pretrained model can choose a proposed study and predict an outcome using anonymous object codes. The game measures the result. Pip falls back to local experiment selection when the adviser is unavailable. The optional [chat endpoint](https://docs.ollama.com/api/chat) is separate from the action network.
+- **Staying alive.** Injury, low air and death interrupt ordinary study. Pip can compare recovery actions and learn from dangerous situations. A hostile encounter earns a bonus only after a matching hit and server credit. A whole night counts only with continuous evidence from nightfall to dawn. Interrupted nights receive no survival credit.
+- **At sunrise.** Pip reviews findings and failed predictions, rehearses up to 32 saved examples drawn from across the day and tries to repeat a feasible observation. Rehearsal does not increase the count of new experience. The first completed action of the next day seals the public account of the previous day.
+
+## Notebook and diary
+
+Open `Minecraft Field Notes` as a vault. Start in `First Contact/Thinking.md`.
+
+| Note or folder | Purpose |
 | --- | --- |
-| **Intention** | Edit the two properties here. Pip checks them between actions. |
-| **Thinking** | Watch the current question, previous evidence, position, inventory and recent trail. |
-| **Discoveries** | Follow links from first sightings and trial counts to the actual journal entries. |
-| **Journal** | Read the before and after observations, including failed experiments. Each page holds 100 attempts. |
-| **Memory** | Machine-readable Markdown checkpoint. Pip reloads this before each decision. Keep it with the world save. |
+| Intention | Set `mode` to `run`, `pause` or `stop`. Set `focus` to `balanced`, `travel`, `interact` or `craft`. |
+| Thinking, Goals, Questions | Follow the current decision, goal, competing possibilities and experiment. |
+| Learning, Survival, Discoveries | Inspect measured effects, setbacks, recoveries and first observations. |
+| Journal | Before and after evidence in pages of 100 attempts. |
+| Daily review, Reviews | Inspect the day's data, replayed examples and any subsequent replication. |
+| Reflections | Read Pip’s first-person diary and follow the links to supporting steps. |
+| Episodes | Play completed daily videos and inspect the publishing queue. |
+| Memory | Machine-readable checkpoint reloaded between actions. Keep it with its matching save. |
 
-Set **mode** to `pause` to disconnect Pip while leaving Java running, `run` to resume or `stop` to shut down. Change `stop` back to `run` before relaunching. Set **focus** to `balanced`, `travel`, `interact` or `craft` to favor different experiments. Pip ignores free text, other vault folders and previous agents' advice. Write personal notes in Intention or on separate pages. The other pages are generated.
+Pause disconnects the player with Java still running. Stop shuts down the session. Return the mode to run before restarting. Keep personal notes in Intention or separate pages. Pip generates the other pages. Their prose does not control the agent.
 
-## What it can learn
+The diary uses the same restricted event projection as the public timeline. Each entry pairs a finding with a reflection, a question for tomorrow and supporting steps. A second, independent call to the local model can supply a short question about life using only the theme and totals. Only a bounded English question that passes vocabulary and format checks can appear. A written prompt covers unavailable or unsuitable output. The page marks the source, earlier reconstructions and partial recordings. Reflections never feed back into action selection.
 
-- Mineflayer 4.39.0 provides a body. It handles the protocol, physics, aiming, timed digging, item clicks and server updates. Pip samples visible collision surfaces and drops with short rays up to ten blocks away. It also senses its position, heading, health, wetness and inventory. It can miss non-solid vegetation and liquids. This is a structured view of the world, not a camera feed.
-- Pip can walk, jump forward, turn, swim when wet, mine barehanded, approach a visible drop, place an item and try the inventory crafting grid. It has no supplied seed, targets, item meanings, survival guide, route planner, recipe queries or pretrained language model. Item and block names are labels.
-- The policy starts with a preference for novelty and movement. It scores experiments with counts of attempts, observed effects, lost health and recently tried actions. It considers remembered headings and places, and whether it still carries a previously observed output. It can learn correlations from play. It cannot prove that every inventory change was caused by the last action.
-- Crafting searches 2×2 layouts made of one or two distinct labels in stock. It reads the server preview only after placing the inputs, takes a result or returns the inputs, then checks the inventory. It cannot yet use larger crafting grids. Counts and examples change with experience. The scoring rules stay fixed.
-- Working memory keeps the latest eight attempts, up to 512 map regions and 1,024 trial types. Earlier journal pages stay on disk. The world and journal can grow during long runs.
+Run `npm run reflect` to catch up missing local entries. Repeated checks reuse questions saved against the same evidence. The website publisher can also catch up after an interruption. A day without a recording gets no invented entry. The archive starts with the first usable recording.
 
-## Local data and checks
+## Spectator page and YouTube Live
 
-Back up `runs/explorer/world-server/` and `Minecraft Field Notes/First Contact/` together while stopped. To start over, move both aside and restart. The launcher leaves existing practice worlds alone. Game binaries, saves, previous runs and the entire vault are ignored by Git.
+Read the [launch and rollback checklist](docs/launch.md) before enabling an external channel. Use separate terminals for the running player, timeline publisher and encoder.
+
+1. Run `npm run capture -- 24` with the local player active to create or replace the labeled replay. Inspect the result in `runs/explorer/broadcast/replay.mp4`.
+2. Run `npm run site:build` to assemble `dist/pip`. The build copies only selected assets and public JSON. Serve this directory over HTTP. Never serve the project, the notebook or the recordings.
+3. For the authorized deployment, `npm run site:sync` updates public JSON over SFTP about every 15 seconds. The local file `runs/explorer/site.json` supplies enablement, host, user and absolute paths to the existing deployment identity and pinned host records. The remote directory must already exist. The script sends the summary last and never receives game commands. Stop it with Ctrl+C.
+4. Verify the chosen channel, public visibility and audience in YouTube Studio, and check the camera with `npm run check:live`. Start `npm run live` and use the one-time [local setup form](http://127.0.0.1:3079/) within ten minutes. Use a YouTube [HLS ingestion](https://developers.google.com/youtube/data/live/guides/hls-ingestion) stream key. Keep that key out of commands, files, URLs in chat and the public site. The encoder produces 720p30 H.264 with stereo AAC.
+5. Confirm Studio is receiving the correct feed, go live on the approved channel and verify public playback. Run `npm run embed -- '<public YouTube watch URL>'` to connect the website player. An active encoder acknowledgement is required. The site returns to the replay when the sender stops and the publisher updates. Use `npm run embed -- --clear` to remove the link manually. Stop the sender and check that the broadcast ended in Studio.
+
+## Daily short videos
+
+The recorder captures gameplay even when nobody is watching. At a day boundary the local renderer creates a vertical MP4 with captions, original game sounds and music. Inspect a day without finalizing it with `npm run film -- 5 --preview`. To retry a missing completed episode, use `npm run film -- 5`. Finalizing a day also refreshes the queue and may submit jobs if publishing was enabled.
+
+`npm run queue` shows the local shortlist without making external requests. The three strongest eligible episodes from the previous New York date are assigned to 9 a.m., 2 p.m. and 7 p.m. Eastern. Ranking uses discoveries, breakthroughs, working layouts, surprises and exploration. Expired slots stay local.
+
+Only after linking your own accounts, use `npm run connect` in an interactive terminal. It checks the [Upload-Post profile](https://docs.upload-post.com/api/user-profiles/), asks for the [ElevenLabs](https://elevenlabs.io/docs/api-reference/text-to-speech/convert-with-timestamps) key for the Talia stock voice, and asks for visibility, audience and explicit enablement. The keys are stored in a private local file. Enabling this feature can spend voice credits and schedule [uploads](https://docs.upload-post.com/api/upload-video/) to both TikTok and YouTube Shorts. `npm run publish` runs the enabled workflow manually. Check ambiguous requests against the provider and both platforms before retrying. `npm run disconnect` removes local credentials. It cannot cancel remote jobs.
+
+## Verification and recovery
 
 ```sh
 npm run lint
 npm run typecheck
 npm test
+npm run check:world
+npm run check:world -- --night
+npm run check:audio
+npm run check:live
+npm run check:site
 ```
 
-These checks exercise the learner, vault, player controls, inventory and launcher. A live run needs the local Java server and a free port. To verify persistence, run two brief sessions and check that the second starts at the next journal step and resumes the saved position. For rollback, stop Pip, keep the two data folders together, restore the previous revision and reinstall its dependencies. There are no database migrations.
+The world tests use an isolated Java server with disposable fixtures. The longer variant observes a full night. The audio check uses Chrome. The live check needs a running local spectator and exercises encoding without sending a stream to YouTube. The browser check uses real recordings and the replay, including the historical discovery of a crafting table on Day 5. The unit suite runs without a game save, accounts or API keys.
+
+Stop Pip and publishers before backing up or restoring `runs/explorer/` and `Minecraft Field Notes/First Contact/` together. Protect the local accounts, deployment settings and publishing ledger. Never rewind the delivery ledger across real posts. The world, recordings, notebook and films grow over time. Recording pauses on low disk space.
+
+There is no database migration. Existing notebooks retain their journal. A legacy notebook starts a new trainable policy at the next step. A change from the old distance-based objective resets the value output and replay buffer while retaining the learned representation and outcome predictors. Recent safety, goal and review history can be reconstructed from recorded steps. Roll back code and its matching stopped data together, reinstall with `npm ci`, then follow the site and channel rollback instructions in the launch checklist.

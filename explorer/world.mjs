@@ -33,7 +33,7 @@ function prepare(directory, port, home) {
   fs.writeFileSync(path.join(cwd, 'server.properties'), [
     'server-ip=127.0.0.1', 'server-port=' + port, 'online-mode=false',
     'enable-query=false', 'enable-rcon=false', 'enable-command-block=false',
-    'gamemode=survival', 'difficulty=peaceful', 'level-name=world', 'view-distance=5'
+    'gamemode=survival', 'difficulty=easy', 'spawn-monsters=true', 'level-name=world', 'view-distance=5'
   ].join('\n'));
   return {cwd, jar};
 }

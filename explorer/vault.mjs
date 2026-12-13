@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { newMemory } from './mind.mjs'
+import { unpack } from './brain.mjs'
+import { recordDay, reviewFile, reviewText } from './review.mjs'
 
 const instructions = `---
 mode: run
@@ -37,7 +39,7 @@ const link = n => '[[' + page(n) + '#Step ' + n + '|step ' + n + ']]'
 const tableLink = n => link(n).replace('|', '\\|')
 const list = values => values.length ? values.join(', ') : 'none'
 const inventory = view => list(Object.entries(view.inventory).map(([name, n]) => name + ' × ' + n))
-const seen = view => list([...new Set([...view.blocks, ...view.drops].map(x => x.name))])
+const seen = view => list([...new Set([...view.blocks, ...view.drops, ...(view.creatures ?? [])].map(x => x.name))])
 const time = () => new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
 const label = choice => choice.key + (choice.action.target ? ' at ' + choice.action.target.pos.join(', ') : '')
 
@@ -45,10 +47,70 @@ function outcome(entry) {
   if (entry.interrupted) return entry.result === 'death'
     ? 'I died during this attempt.' : 'I lost contact before I could verify the result.'
   const change = [entry.result, 'horizontal travel ' + entry.distance, 'health change ' + entry.health]
+  if (entry.damage) change.push('took ' + entry.damage + ' damage in ' + entry.hits + (entry.hits === 1 ? ' hit' : ' hits'))
+  if (entry.airChange) change.push('air ' + entry.air + '/20')
+  if (entry.recovered) change.push(entry.recovered + ' stable steps, resuming exploration')
+  if (entry.kills?.length) change.push(...entry.kills.map(k => 'confirmed ' + k.name + ' kill, +' + k.bonus + ' to ' + link(k.step)))
+  if (entry.survived) change.push('survived night ' + entry.survived + ', +' + entry.nightBonus + ' across ' + entry.nightSteps.length + ' earlier actions')
+  if (entry.rise) change.push('vertical change ' + entry.rise)
+  if (entry.reward != null) change.push('immediate reward ' + entry.reward)
   if (entry.changes.length) change.push('inventory ' + list(entry.changes))
   if (entry.nearby?.length) change.push('new drops nearby ' + list(entry.nearby))
   if (entry.first.length) change.push('first sightings of ' + list(entry.first))
   return change.join(' · ')
+}
+
+function prediction(decision) {
+  if (!decision) return 'Earlier scoring policy'
+  const {prediction: p, trained, exploring, focus} = decision
+  const scope = focus === 'balanced' ? '' : ' · ' + focus + ' focus'
+  const method = decision.testing && decision.choices === 1 ? 'Single available test' :
+    exploring ? 'Random exploration' : 'Model selection'
+  return method + scope + ' · ' + trained + ' training examples' + (p
+    ? ' · predicted return ' + p.value.toFixed(2) + ' · estimated effect ' + Math.round(p.effect * 100) + '%' +
+      ' · estimated inventory gain ' + Math.round(p.gain * 100) + '%' : ' · untrained')
+}
+
+function investigation(q) {
+  const source = q.source === 'qwen3:8b' ? 'Local Qwen3 8B' : q.source
+  const prediction = q.expect == null ? '' : 'My guess is ' + (q.expect ? 'yes' : 'no') + ' — ' + q.prediction + '.'
+  return ['**' + q.question + '**', '', source + ' · ' + q.test + ' · ' + (q.count ?? q.trials.length) +
+    ' of ' + q.limit + ' trials recorded.', '', prediction, '']
+}
+
+function questions(memory) {
+  const lab = memory.lab
+  const lines = ['# Questions', '', '[[Thinking]] · [[Learning]] · [[Discoveries]]', '',
+    'The local language model proposes tests with anonymous labels. Guesses and follow-up questions are speculative. The game supplies the measurements.', '']
+  if (lab.active) lines.push('## In progress', '', ...investigation(lab.active))
+  for (const q of [...lab.history].reverse()) {
+    lines.push('## Study ' + q.start, '', ...investigation(q),
+      '**' + q.verdict + '** · ' + q.measurements, '',
+      'Evidence — ' + (q.trials.map(t => link(t.step)).join(', ') || 'no matching trials'), '')
+    if (q.reflection) lines.push('Follow-up from Qwen — ' + q.reflection, '')
+  }
+  return lines.join('\n') + '\n'
+}
+
+function learning(memory) {
+  const {model} = memory
+  if (!model) return ''
+  const rows = ['# Learning', '', '[[Thinking]] · [[Discoveries]] · [[Intention]]', '',
+    'Pip started with random hidden weights and a neutral output at ' + link(model.start) + '. ' +
+    'Earlier journal steps used scoring rules and did not train this network.', '',
+    '**' + model.trained + ' measured outcomes** · ' + model.replay.length + ' saved examples for practice', '',
+    'The network learns progress over three actions. Injury and death also affect up to eight earlier decisions. [[Survival]] records danger and recovery. Pip can explore freely during a [[Questions|study]].', '',
+    'Percentages are predictions made before acting. An effect is a measured change specific to that action. The immediate reward is only the first part of the predicted return.', '',
+    '| Step | Action | Selection | Expected effect | Actual effect | Reward |',
+    '| --- | --- | --- | ---: | --- | ---: |']
+  for (const entry of [...memory.recent].reverse()) {
+    const d = entry.decision
+    if (!d) continue
+    rows.push('| ' + tableLink(entry.step) + ' | ' + entry.key + ' | ' + (d.exploring ? 'Explore' : 'Model') +
+      ' | ' + (d.prediction ? Math.round(d.prediction.effect * 100) + '%' : '—') +
+      ' | ' + (entry.interrupted ? entry.result : entry.effect ? 'Yes' : 'No') + ' | ' + (entry.reward ?? '—') + ' |')
+  }
+  return rows.join('\n') + '\n'
 }
 
 function discoveries(memory) {
@@ -56,6 +118,9 @@ function discoveries(memory) {
     '## First sightings', '', '| Name | Coordinates | Evidence |', '| --- | --- | --- |']
   for (const [name, sight] of Object.entries(memory.sightings)) {
     rows.push('| ' + name + ' | ' + sight.pos.join(', ') + ' | ' + tableLink(sight.first) + ' |')
+  }
+  for (const [name, grid] of Object.entries(memory.grids ?? {})) {
+    rows.push('', 'Using ' + name + ' revealed a ' + grid.side + '×' + grid.side + ' grid at ' + link(grid.first) + '.')
   }
   rows.push('', '## Experiments', '',
     'An effect means measurable travel, a different kind of surface after turning, a changed target, a placement, a matching pickup or a crafted output. Counts describe observations. Other events can happen at the same time.', '',
@@ -86,14 +151,81 @@ function map(memory, pos) {
   return [...rows, '```']
 }
 
-export function openVault(root) {
+function survival(memory) {
+  const s = memory.survival
+  const rows = ['# Survival', '', '[[Thinking]] · [[Learning]] · [[Questions]]', '',
+    '**' + s.hits + ' hits · ' + s.damage + ' damage · ' + s.deaths + (s.deaths === 1 ? ' death · ' : ' deaths · ') +
+      s.recoveries + (s.recoveries === 1 ? ' recovery**' : ' recoveries**'), '',
+    '**' + (s.nights || 0) + ' full nights survived · ' + (s.kills || 0) + ' confirmed monster kills**', '',
+    s.alert ? 'I paused my experiments. I have had ' + s.alert.stable + ' stable steps since the last warning.' :
+      'I can explore. I keep testing what helps when I get hurt or lose air.', '',
+    'A hit counts even if I healed before the next observation. These associations do not prove what caused an injury.', '']
+  if (s.importedThrough) rows.push('Earlier evidence came from my saved recordings through ' + link(s.importedThrough) + '. Recovery counts start after that.', '')
+  rows.push('## Recovery attempts', '', 'Relief means my air or health rose without a new hit.', '')
+  for (const [key, row] of Object.entries(s.outcomes)) {
+    if (!row.tries) continue
+    const [wet, air, kind] = key.split('/')
+    rows.push('- ' + kind + ' · ' + (+wet ? 'wet' : 'dry') + (air === 'short' ? ', low air' : '') +
+      ' · relief on ' + row.relief + ' of ' + row.tries + ' attempts')
+  }
+  rows.push('', '## Recent incidents', '')
+  for (const hit of [...s.history].reverse()) {
+    rows.push('### ' + (hit.death ? 'Death' : 'Injury') + ' at step ' + hit.step, '',
+      link(hit.step) + ' · ' + hit.kind + ' · ' + hit.damage + ' damage at ' + hit.pos.join(', ') + '.', '')
+    if (hit.trail.length) rows.push('Earlier actions — ' + hit.trail.map(r => r.kind + ' (' + link(r.step) + ')').join(' → '), '')
+  }
+  return rows.join('\n') + '\n'
+}
+
+function projects(memory) {
+  const state = memory.goals
+  const goal = state.active
+  const rows = ['# Goals', '', '[[Thinking]] · [[Daily review]] · [[Questions]] · [[Learning]]', '',
+    'I build goals from outcomes I have observed. I can change how I pursue them, take time to explore or put them aside.', '']
+  if (goal) {
+    rows.push('## ' + goal.question, '', goal.why, '',
+      'Evidence at ' + goal.evidence.map(link).join(' and ') + '. I picked this goal at ' + link(goal.start) + '.', '')
+    const last = memory.recent.at(-1)?.goal
+    if (last?.start === goal.start) rows.push('**Current approach** · ' + last.note +
+      (last.evidence ? ' · based on ' + link(last.evidence) : '') + '.', '')
+    if (goal.target) rows.push('Progress · ' + goal.progress + ' / ' + goal.target + ' steps.', '')
+    if (goal.tested?.length) rows.push('Distinct layouts tested · ' + goal.tested.length + '.', '')
+    rows.push(goal.directed + ' decisions for the goal · ' + goal.free + ' free choices · ' +
+      goal.decisions + ' decisions tracked.', '')
+  } else rows.push('I am gathering evidence for my next goal.', '')
+  rows.push('## Previous goals', '', state.finished + ' answered or reached · ' + state.attempted + ' concluded.', '')
+  for (const old of [...state.history].reverse()) rows.push('### ' + old.question, '',
+    old.outcome, '', link(old.start) + ' to ' + link(old.end) + ' · ' + old.directed + ' directed choices · ' +
+    old.free + ' free choices.', '')
+  return rows.join('\n') + '\n'
+}
+
+export function openVault(root, recall = undefined) {
   const journal = path.join(root, 'Journal')
   fs.mkdirSync(journal, {recursive: true})
+  fs.mkdirSync(path.join(root, 'Reviews'), {recursive: true})
+  let previousReview
   const file = name => path.join(root, name + '.md')
   function publish(name, text) {
     const tmp = file(name) + '.' + process.pid + '.tmp'
     fs.writeFileSync(tmp, text)
     fs.renameSync(tmp, file(name))
+  }
+  function reviews(memory) {
+    const list = memory.calendar?.recent
+    if (!list?.length) return
+    const latest = list.at(-1)
+    const key = latest.day + '/' + latest.followUp?.start + '/' + latest.followUp?.finished
+    if (key === previousReview) return
+    for (const day of previousReview ? [latest] : list) publish(path.join('Reviews', reviewFile(day.day)), reviewText(day))
+    const lines = ['# Daily review', '', '[[Reflections]] · [[Thinking]] · [[Survival]] · [[Questions]] · [[Learning]]', '',
+      'At sunrise I review measured results and try to repeat a finding. All earlier reviews remain in the Reviews folder.', '']
+    for (const day of [...list].reverse()) lines.push('- [[Reviews/' + reviewFile(day.day) + '|Day ' + day.day + ']] · ' +
+      day.questions + (day.questions === 1 ? ' completed experiment' : ' completed experiments') + ' · ' +
+      day.labels.length + (day.labels.length === 1 ? ' first sighting' : ' first sightings') + ' · ' +
+      day.deaths + (day.deaths === 1 ? ' death' : ' deaths'))
+    publish('Daily review', lines.join('\n') + '\n')
+    previousReview = key
   }
   if (!fs.existsSync(file('Intention')) && !fs.existsSync(file('Memory'))) {
     fs.writeFileSync(file('Intention'), instructions, {flag: 'wx'})
@@ -115,7 +247,7 @@ export function openVault(root) {
     if (text.includes('\n## Step ' + memory.steps + '\n')) throw Error('Journal conflicts with Memory.md')
     publish(name, text + memory.lastEntry)
   }
-  let previous
+  let previous, baseline
   function load() {
     if (!fs.existsSync(file('Memory'))) {
       if (previous || fs.readdirSync(journal).length) throw Error('Missing Memory.md for an existing journal')
@@ -123,23 +255,40 @@ export function openVault(root) {
     }
     const state = fs.readFileSync(file('Memory'), 'utf8').split('\n```json\n')[1]?.split('\n```')[0]
     const memory = state && JSON.parse(state)
-    if (memory?.version !== 1 || !Number.isSafeInteger(memory.steps) || memory.steps < 1 || !Array.isArray(memory.recent) ||
+    if (![1, 2].includes(memory?.version) || !Number.isSafeInteger(memory.steps) || memory.steps < 1 || !Array.isArray(memory.recent) ||
         !memory.trials || !memory.places || !memory.sightings) throw Error('Invalid Memory.md')
+    if (memory.version === 2) {
+      if (!memory.model || memory.model.start + memory.model.trained > memory.steps + 1) throw Error('Invalid model in Memory.md')
+      unpack(memory.model)
+    }
     if (previous && previous !== memory.steps) throw Error('Memory.md changed unexpectedly')
     if (!previous) {
+      if (recall) baseline = recall(memory)
       syncPage(memory)
       publish('Discoveries', discoveries(memory))
+      if (memory.model) publish('Learning', learning(memory))
     }
+    if (!memory.survival && baseline?.survival) memory.survival = structuredClone(baseline.survival)
+    if (!memory.goals && baseline?.goals) memory.goals = structuredClone(baseline.goals)
+    if (!memory.calendar?.edition && baseline?.calendar) memory.calendar = structuredClone(baseline.calendar)
+    reviews(memory)
     previous = memory.steps
     delete memory.lastEntry
     return memory
   }
   function show(memory, status, view = null, choice = null) {
-    const lines = ['# Thinking', '', '[[Intention]] · [[Discoveries]] · [[Memory]]', '',
+    const lines = ['# Thinking', '', '[[Intention]] · [[Goals]] · [[Questions]] · [[Learning]] · [[Daily review]] · [[Survival]] · [[Discoveries]] · [[Publishing queue]] · [[Memory]]', '',
       '**' + status + '** · ' + time() + ' · ' + memory.steps + ' recorded attempts', '']
     if (view) lines.push('I am at ' + view.pos.join(', ') + ' facing ' + view.yaw + '°. My health is ' + view.health +
-      ' and I am ' + (view.wet ? 'wet.' : 'dry.'), '', '**In sight** ' + seen(view), '', '**Carrying** ' + inventory(view), '')
-    if (choice) lines.push('## Next experiment', '', '**' + label(choice) + '**', '', choice.reason, '')
+      (view.air == null ? '' : ', my air is ' + view.air + '/20') + ' and I am ' + (view.wet ? 'wet.' : 'dry.'), '', '**In sight** ' + seen(view), '', '**Carrying** ' + inventory(view), '')
+    if (choice?.goal) {
+      const goal = choice.goal
+      lines.push('## My goal', '', '**' + goal.question + '**', '', goal.why, '',
+        goal.note + (goal.evidence ? ' · evidence at ' + link(goal.evidence) : '') + '. See [[Goals]].', '')
+    }
+    if (choice?.study) lines.push('## My question', '', ...investigation(choice.study))
+    if (choice?.decision?.researching) lines.push('I am exploring freely while the next question takes shape.', '')
+    if (choice) lines.push(choice.decision?.safety ? '## Recovering' : '## Next experiment', '', '**' + label(choice) + '**', '', prediction(choice.decision), '', choice.reason, '')
     const last = memory.recent.at(-1)
     if (last) {
       lines.push('## Recent experiences', '')
@@ -152,20 +301,33 @@ export function openVault(root) {
   }
   function record(memory, before, choice, after) {
     const entry = memory.recent.at(-1)
+    recordDay(memory, entry)
     const n = entry.step
     const lines = []
     if (n % 100 === 1) lines.push('# ' + page(n), '', '[[Thinking]] · [[Discoveries]]' + (n > 1 ? ' · [[' + page(n - 1) + '|Earlier]]' : ''), '')
-    lines.push('## Step ' + n, '', time() + ' · **' + label(choice) + '**', '', choice.reason, '',
+    const clock = before.day ? ' · Day ' + before.day + ' · tick ' + before.tick : ''
+    lines.push('## Step ' + n, '', time() + clock + ' · **' + label(choice) + '**', '', prediction(choice.decision), '', choice.reason, '',
       'I started at ' + before.pos.join(', ') + ' and saw ' + seen(before) + '.', '')
+    if (choice.study) lines.push(...investigation(choice.study))
+    if (entry.goal) {
+      lines.push('[[Goals|Goal]] · ' + entry.goal.question + ' · ' + entry.goal.note + ' · ' + entry.goal.pursuit, '')
+      if (entry.goal.outcome) lines.push('**Goal review** · ' + entry.goal.outcome, '')
+    }
     if (after) lines.push('Afterward I was at ' + after.pos.join(', ') + ' and saw ' + seen(after) + '.', '',
       outcome(entry) + '.', '', 'Carrying ' + inventory(after) + '.', '', '')
     else lines.push(outcome(entry), '', '')
+    if (entry.conclusion) lines.push('**' + entry.conclusion.verdict + '** · ' + entry.conclusion.findings, '', '')
     const checkpoint = {...memory, lastEntry: lines.join('\n')}
     publish('Memory', '# Memory\n\nI load this checkpoint before deciding. Edit [[Intention]] to steer me. Read [[Discoveries]] for the evidence.\n\n```json\n' +
       JSON.stringify(checkpoint) + '\n```\n')
     previous = n
     syncPage(checkpoint)
     publish('Discoveries', discoveries(memory))
+    publish('Learning', learning(memory))
+    if (memory.lab) publish('Questions', questions(memory))
+    if (memory.goals) publish('Goals', projects(memory))
+    if (memory.survival) publish('Survival', survival(memory))
+    reviews(memory)
   }
   return {intention, load, show, record}
 }

@@ -1,0 +1,109 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import fs from 'node:fs'
+import os from 'node:os'
+import { newTimeline, historyReader, exportFeed, videoFromLink, videoId } from './timeline.mjs'
+import { manifest, settings } from './sync.mjs'
+
+const base = {step: 2, day: 1, tick: 40, kind: 'walk', first: ['a'], inventory: {private: true},
+  pos: [100, 50, 40], decision: {private: 'private'}, reason: 'private', target: [99], health: 0}
+test('the public timeline projects allowlisted data and rejects malformed events, repeat steps and unsafe text', () => {
+  const t = newTimeline()
+  for (const bad of [null, {}, {...base, kind: '__proto__'}, {...base, day: 0}, {...base, step: -2},
+    {...base, kind: 'snoop'}, {...base, tick: 24000}]) t.append(1, bad)
+  t.append(2, base)
+  t.append(3, {...base, first: ['duplicate']})
+  t.append(4, {...base, step: 3, study: {family: 'use', question: 'Is this my secret token?', count: 0, limit: 2},
+    first: ['<script>', 'private!', '../notes'], changes: ['+1 ../file']})
+  assert.equal(t.summary().thought, null)
+  t.append(5, {...base, step: 4, study: {family: 'bogus', question: {}}})
+  assert.equal(t.days.size, 1)
+  const output = t.summary([{label: 'early', step: 1}], 'bad url')
+  assert.deepEqual(output.discoveries.map(d => d.label), ['a', 'early'])
+  assert.equal(output.current.step, 4)
+  assert.equal(output.video, null)
+  assert.doesNotMatch(JSON.stringify([output, ...t.days.values()]), /duplicate|private|secret|inventory|target|pos|notes|script/)
+})
+
+test('discoveries, one-time layouts, completed studies, lookbacks, damage and confirmed survival have evidence', () => {
+  const t = newTimeline()
+  const study = {family: 'surface', question: 'Can I change a?', start: 3, count: 2, limit: 3}
+  t.append(2, {...base, changes: ['+1 ball'], damage: 4, air: 3})
+  t.append(3, {...base, step: 3, study, recovered: 3, conclusion: {findings: 'The target changed on 2 of 3 attempts.', verdict: 'Measured'}})
+  for (const step of [4, 5]) t.append(step, {...base, kind: 'craft', step, effect: true, grid: Array(9).fill('a'), result: 'crafted 1 b'})
+  t.append(6, {...base, step: 6, day: 2, survived: 1, kills: [{name: 'c', step: 5, private: 'private'}]})
+  const output = t.summary()
+  assert.deepEqual(output.counts, {discoveries: 1, layouts: 1, experiments: 1, regions: 0, nights: 1, kills: 1})
+  assert.equal(t.days.get(1).at(-1).type, 'review')
+  assert.deepEqual(t.days.get(2).map(row => row.type), ['sunrise', 'night', 'monster'])
+  assert.equal(t.days.get(1).find(row => row.type === 'craft').grid.length, 9)
+  assert.equal(t.days.get(1).filter(row => row.type === 'health').length, 2)
+  assert.doesNotMatch(JSON.stringify([...t.days.values()]), /private/)
+})
+
+test('only a public YouTube video ID is embeddable', () => {
+  const id = 'aBC_123-xYz'
+  assert.equal(videoFromLink('https://www.youtube.com/live/' + id + '?si=token'), id)
+  assert.equal(videoFromLink('https://youtu.be/' + id), id)
+  assert.equal(videoFromLink('https://www.youtube.com/watch?v=' + id), id)
+  for (const bad of ['https://www.youtube.com.evil/watch?v=' + id, 'javascript:alert(1)', '../' + id, null,
+    'https://www.youtube.com/@someone', 'rtmps://youtube.com/' + id, 'https://evil@youtube.com/live/' + id]) {
+    assert.equal(videoFromLink(bad), null)
+    assert.equal(videoId(bad), null)
+  }
+})
+
+test('public goals reconstruct the question from a known type and omit private fields and invalid subjects', () => {
+  const t = newTimeline()
+  const goal = {id: 'probe/box', start: 2, stage: 'mine', pursuit: 'pursue', note: 'private', question: 'private'}
+  t.append(2, {...base, goal})
+  assert.deepEqual(t.summary().goal, {question: 'What happens if I use box?', detail: 'Looking for a material', start: 2})
+  t.append(3, {...base, step: 3, goal: {...goal, success: true, outcome: 'private'}})
+  assert.equal(t.summary().goal, null)
+  assert.deepEqual(t.days.get(1).filter(e => e.type === 'goal').map(e => e.topic), ['New goal', 'Goal reached'])
+  t.append(4, {...base, step: 4, goal: {...goal, id: 'probe/../../private'}})
+  assert.equal(t.summary().goal, null)
+  assert.doesNotMatch(JSON.stringify([...t.days.values()]), /private/)
+})
+
+test('the next sunrise publishes only bounded review counts from actual practice', () => {
+  for (const practiced of [32, -1, 1000, 'private']) {
+    const t = newTimeline()
+    t.append(2, base)
+    t.append(3, {...base, day: 2, step: 3, review: {day: 1, practiced, internal: 'private'}})
+    const review = t.days.get(1).at(-1)
+    assert.equal(review.detail.includes('rehearsed 32 saved outcomes'), practiced === 32)
+    assert.doesNotMatch(JSON.stringify(review), /private|1000|-1/)
+  }
+})
+
+test('incremental feed ignores torn writes, catches up after dawn and never exports raw recorder rows', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pip-site-'))
+  t.after(() => fs.rmSync(root, {force: true, recursive: true}))
+  const out = path.join(root, 'public')
+  const recorder = day => path.join(root, 'runs/explorer/recordings/Day 0000' + day, 'events.jsonl')
+  for (const day of [1, 2]) fs.mkdirSync(path.dirname(recorder(day)), {recursive: true})
+  const reader = historyReader(root)
+  const line = data => JSON.stringify({t: 2, type: 'end', data})
+  fs.writeFileSync(recorder(1), line(base) + '\n' + line({...base, step: 3, first: ['b']}))
+  assert.deepEqual(exportFeed(reader, out), ['day-1.json', 'discoveries.json', 'now.json'])
+  assert.deepEqual(exportFeed(reader, out), [])
+  fs.appendFileSync(recorder(1), '\n')
+  fs.writeFileSync(recorder(2), line({...base, step: 4, day: 2}) + '\n')
+  const changed = exportFeed(reader, out)
+  assert.ok(changed.includes('day-1.json') && changed.includes('day-2.json'))
+  assert.deepEqual(exportFeed(reader, out), [])
+  const rows = JSON.parse(fs.readFileSync(path.join(out, 'day-1.json'), 'utf8'))
+  assert.equal(rows[0].type, 'review')
+  assert.equal(rows[1].label, 'b')
+  assert.doesNotMatch(JSON.stringify(rows), /private/)
+})
+
+test('the one-way uploader stages only projected JSON, sends the summary last and never accepts commands', () => {
+  const batch = manifest(['now.json', 'day-5.json', 'discoveries.json'])
+  assert.match(batch, /rename \.next-now.json now.json\n$/)
+  for (const file of ['../now.json', '.env', 'day-5.json\nbye', 'events.jsonl', 'now.json ']) assert.throws(() => manifest([file]))
+  assert.throws(() => settings({enabled: false}))
+  assert.throws(() => settings({enabled: true, host: '-oAnything', user: 'x'}))
+})

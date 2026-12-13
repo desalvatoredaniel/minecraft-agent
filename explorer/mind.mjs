@@ -1,7 +1,11 @@
-// The learner only receives plain observations. Names are equality keys, never
-// hints about what to do. The same policy works with arbitrary symbol names.
-export const newMemory = () => ({
-  version: 1, steps: 0, trials: {}, places: {}, sightings: {}, recent: []
+import { breakSequence, curiosity, encode, freshModel, predict, random, train, unpack } from './brain.mjs'
+import { matches, recordStudy, studyBadge } from './science.mjs'
+import { assess, noteSafety, warning, recoveryOptions, safetyQuestion } from './survival.mjs'
+import { awardSurvival } from './adventure.mjs'
+import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
+
+export const newMemory = (seed = undefined) => ({
+  version: 2, steps: 0, trials: {}, places: {}, sightings: {}, recent: [], model: freshModel(1, seed)
 })
 
 const travel = kind => ['walk', 'jump', 'swim'].includes(kind)
@@ -37,28 +41,58 @@ function cellsToGrid(cells, first, second, bits) {
   return grid
 }
 
+// Sample the newly observed shape without enumerating an exponential number
+// of layouts. One-material patterns and mixed arrangements are both possible.
+export function *largeLayouts(inventory, step) {
+  const stock = Object.entries(inventory).filter(([, n]) => Number.isSafeInteger(n) && n > 0)
+  if (!stock.length) return
+  const generator = {seed: Math.imul(1 + step, 2654435761) >>> 0 || 1}
+  const indices = Array.from({length: 9}, (_, i) => i)
+  const total = stock.reduce((sum, [, n]) => sum + n, 0)
+  const seen = new Set()
+  for (let attempt = 0; attempt < 96; attempt++) {
+    const size = 1 + (attempt % Math.min(9, total))
+    const full = stock.filter(([, n]) => n >= size)
+    const single = full.length && random(generator) < .5 ? pick(generator, full)[0] : null
+    const left = {...inventory}
+    const grid = Array(9).fill(null)
+    const empty = [...indices]
+    for (let n = 0; n < size; n++) {
+      const index = pick(generator, empty)
+      empty.splice(empty.indexOf(index), 1)
+      const item = single ?? pick(generator, stock.filter(([name]) => left[name] > 0))[0]
+      left[item]--
+      grid[index] = item
+    }
+    const id = grid.join('/')
+    if (seen.has(id)) continue
+    seen.add(id)
+    yield grid
+  }
+}
+
 function context(view) {
   const near = view.blocks.some(b => b.distance < 2 && b.pos[1] >= Math.floor(view.pos[1]))
   return (view.wet ? 'wet' : 'dry') + (near ? ', close surface' : ', open view')
 }
 
-function *options(view, step) {
+function *options(view, memory, study = undefined, plan = undefined) {
   const scene = context(view)
   for (const kind of view.wet ? ['swim', 'walk', 'jump'] : ['walk', 'jump']) {
     yield {action: {kind}, key: kind + ' · ' + scene}
   }
-  for (const degrees of [90, -90]) yield {action: {kind: 'turn', degrees}, key: 'turn ' + degrees + '°'}
-  const types = new Map()
-  for (const block of view.blocks) {
-    if (block.distance > 4) continue
-    if (!types.has(block.name)) types.set(block.name, [])
-    types.get(block.name).push(block)
+  for (const degrees of [90, -90, 45, -45, 180]) yield {action: {kind: 'turn', degrees}, key: 'turn ' + degrees + '°'}
+  for (const target of view.creatures ?? []) {
+    if (target.distance <= 3) yield {action: {kind: 'attack', target}, key: 'attack ' + target.name}
   }
-  for (const [name, blocks] of types) {
-    const target = blocks[step % blocks.length]
-    yield {action: {kind: 'mine', target}, key: 'mine ' + name}
+  let larger
+  for (const target of view.blocks) {
+    if (target.distance > 4) continue
+    yield {action: {kind: 'mine', target}, key: 'mine ' + target.name}
+    yield {action: {kind: 'use', target}, key: 'use ' + target.name}
+    if ((!larger || (target.name === plan?.station && larger.name !== plan.station)) && memory?.grids?.[target.name]?.side === 3) larger = target
     for (const item of Object.keys(view.inventory)) {
-      yield {action: {kind: 'place', item, target}, key: 'place ' + item + ' against ' + name}
+      yield {action: {kind: 'place', item, target}, key: 'place ' + item + ' against ' + target.name}
     }
   }
   for (const target of view.drops) {
@@ -68,75 +102,222 @@ function *options(view, step) {
     const labels = grid.map(x => x ?? '·')
     yield {action: {kind: 'craft', grid}, key: 'craft [' + labels.slice(0, 2).join(' ') + '] [' + labels.slice(2).join(' ') + ']'}
   }
+  if (larger) {
+    // A sampled nine-cell layout may never be drawn again. Allow replay of
+    // the exact recorded pattern if the same stock and a grid are in reach.
+    const remembered = [study?.family === 'repeat' && study.grid, plan?.grid].filter(grid =>
+      grid?.length === 9 && grid.every(s => s === null || (typeof s === 'string' &&
+        count(view.inventory, s) >= grid.filter(v => v === s).length)))
+    const offered = new Set()
+    for (const grid of [...remembered, ...largeLayouts(view.inventory, memory.steps)]) {
+      if (offered.has(grid.join('/'))) continue
+      offered.add(grid.join('/'))
+      const labels = grid.map(x => x ?? '·')
+      const rows = [0, 3, 6].map(i => '[' + labels.slice(i, i + 3).join(' ') + ']')
+      yield {action: {kind: 'craft', target: larger, grid}, key: 'craft ' + rows.join(' ')}
+    }
+  }
+}
+
+// A question prepared asynchronously may refer to an item Pip has already
+// consumed, a surface no longer in reach or a different environment.
+export function canTest(study, view, memory = undefined) {
+  for (const candidate of options(view, memory, study)) {
+    if (matches(study, candidate.action, candidate.key, view)) return true
+  }
+  return false
+}
+
+const group = kind => travel(kind) || kind === 'turn' ? 'travel' : kind === 'craft' ? 'craft' : 'interact'
+const displacement = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]))
+const pick = (model, all) => all[Math.floor(random(model) * all.length)]
+function observeLabels(model, view) {
+  const labels = new Set([...view.blocks, ...view.drops, ...(view.creatures ?? [])].map(x => x.name))
+  for (const key of Object.keys(view.inventory)) labels.add(key)
+  const first = [...labels].filter(s => !model.seen.includes(s))
+  model.seen.push(...first)
+  return first
+}
+
+// Reservoir sampling limits the cost of large inventories without permanently
+// hiding a valid combination. Each motor verb has its own reservoir.
+function candidates(view, memory, last, study, plan) {
+  const {model} = memory
+  const groups = new Map()
+  const experiments = new Map()
+  const goals = new Map()
+  for (const option of options(view, memory, study, plan)) {
+    if (last?.interrupted && option.key === last.key) continue
+    sample(groups, option)
+    if (matches(study, option.action, option.key, view)) sample(experiments, option)
+    if (onCourse(plan, option.action, option.key, memory)) sample(goals, option)
+  }
+  function sample(groups, option) {
+    const {kind} = option.action
+    if (!groups.has(kind)) groups.set(kind, {total: 0, items: []})
+    const pool = groups.get(kind)
+    pool.total++
+    const index = pool.total <= 32 ? pool.total - 1 : Math.floor(random(model) * pool.total)
+    if (index < 32) pool.items[index] = option
+  }
+  const pools = samples => [...samples.values()].map(pool => pool.items)
+  return {all: pools(groups), tests: pools(experiments), aimed: pools(goals)}
+}
+
+function features(model, view, recent, near, visited, {action, key}) {
+  const {kind, target, grid, item, degrees} = action
+  const last = recent.at(-1)
+  const symbol = name => model.seen.indexOf(name)
+  const preceding = last ? last.kind + '/' + Number(!!last.effect) : 'start'
+  const repeats = recent.filter(r => r.key === key).length
+  const common = [context(view), 'near=' + near, 'after=' + preceding, 'repeats=' + Math.min(repeats, 2),
+    'visible=' + symbol(view.blocks[0]?.name), 'drops=' + !!view.drops.length]
+  if (view.health < 20) common.push('health=' + Math.floor(view.health / 4))
+  if (view.tick >= 13000) common.push('night')
+  if (view.creatures?.length) common.push('nearby=' + symbol(view.creatures[0].name), 'proximity=' + Math.floor(view.creatures[0].distance))
+  if (Number.isFinite(view.air) && view.air < 20) common.push('air=' + Math.floor(view.air / 4))
+  if (last?.damage || view.damage) common.push('hurt')
+  if (last?.result === 'death') common.push('respawn')
+  const labels = [kind + '/scene=' + context(view) + '/' + near]
+  if (travel(kind) || kind === 'turn') labels.push('visited=' + visited(degrees || 0))
+  if (degrees) labels.push('rotation=' + degrees)
+  if (target) {
+    const [x, y, z] = target.pos
+    const a = view.yaw * Math.PI / 180
+    const side = (x + .5 - view.pos[0]) * Math.cos(a) - (z + .5 - view.pos[2]) * Math.sin(a)
+    labels.push('target=' + symbol(target.name), 'height=' + (y - Math.floor(view.pos[1])),
+      'side=' + Math.sign(Math.round(side)), 'range=' + Math.floor(target.distance))
+  }
+  if (item) labels.push('item=' + symbol(item), 'pair=' + [symbol(item), symbol(target.name)])
+  if (grid) {
+    labels.push('grid=' + grid.map(symbol), 'layout=' + grid.map(x => Number(!!x)))
+    for (const name of new Set(grid.filter(Boolean))) labels.push('material=' + symbol(name))
+  }
+  return encode(kind, [...common, ...common.map(v => kind + '/' + v), ...labels.map(v => kind + '/' + v)])
+}
+
+function explain(action, decision) {
+  const {kind, target} = action
+  if (decision.safety) {
+    const {question, tries, relief} = decision.safety
+    const detail = tries ? ' Air or health rose without a hit on ' + relief + ' of ' + tries + ' similar attempts.' :
+      ' I have no recovery results for this move here yet.'
+    return question + (decision.exploring ? ' I’m testing a movement.' : ' I’m using my recovery scores.') + detail
+  }
+  const question = {
+    walk: 'How far can I walk here?', jump: 'Can I get farther by jumping?',
+    swim: 'Can I move through this or rise?', turn: 'Will I see a different kind of surface?',
+    mine: 'Will this change the ' + target?.name + ' I see?',
+    use: 'What happens if I use this ' + target?.name + '?',
+    attack: 'What happens if I strike this ' + target?.name + '?',
+    pickup: 'Can I reach the ' + target?.name + ' and collect it?',
+    craft: action.grid?.length === 9 ? 'What can I make with the bigger grid?' : 'Does this arrangement produce anything?', place: 'Can I leave this here?'
+  }[kind]
+  const effect = {
+    walk: 'I moved at least 0.6 blocks', jump: 'I moved at least 0.6 blocks',
+    swim: 'I moved or rose', turn: 'A different surface came into view', pickup: 'I collected the item',
+    mine: 'The target changed', place: 'I saw a placement', craft: 'I made something', use: 'I saw a response', attack: 'I observed a hit'
+  }[kind]
+  const {trained, exploring, near, attempts, effects, example} = decision
+  const why = decision.testing && decision.choices === 1 ? 'This is the available test for my question.' : !trained ? 'First try with a blank model.' : exploring
+    ? near ? 'I’ve stayed close to one spot. I’m sampling an action.' : 'I’m sampling an action to learn from it.'
+    : decision.adjusted ? 'I chose the best score after accounting for previous injuries.' : 'My model predicted the most progress for this choice.'
+  const evidence = attempts ? effect + ' on ' + effects + ' of ' + attempts + ' earlier tries.' : 'No previous training examples for this experiment.'
+  const recall = example ? ' At step ' + example.step + ' my inventory changed by ' + example.changes.join(', ') + '.' : ''
+  return question + ' ' + why + ' ' + evidence + recall
 }
 
 export function choose(memory, view, focus = 'balanced') {
-  const {recent, trials, places} = memory
-  const last = recent.at(-1)
-  const stalled = last && travel(last.kind) && !last.effect
-  const here = places[region(view.pos)]
-  const triedHere = here?.directions[heading(view.yaw)] ?? 0
-  // Project one map square from my own position. This is a memory lookup,
-  // with no access to whether a path in that direction actually exists.
+  // v1 notebooks keep their history. No pre-switch statistics enter the model.
+  if (memory.version === 1) {
+    memory.model = freshModel(memory.steps + 1)
+    memory.version = 2
+  }
+  const model = memory.model
+  curiosity(model, memory.steps + 1)
+  const weights = unpack(model)
+  observeLabels(model, view)
+  const recent = memory.recent.filter(r => r.step >= model.start)
+  const near = recent.length >= 6 && recent.slice(-6).every(r => !r.interrupted && displacement(r.pos, view.pos) < 1.6)
   function visited(degrees) {
     const [x, y, z] = view.pos
     const radians = (view.yaw + degrees) * Math.PI / 180
-    return Boolean(places[region([x - 4 * Math.sin(radians), y, z - 4 * Math.cos(radians)])])
+    return memory.places[region([x - 4 * Math.sin(radians), y, z - 4 * Math.cos(radians)])]?.last >= model.start
   }
-  const familiar = visited(0)
-  const stationary = recent.length >= 3 && recent.slice(-3).every(r => !travel(r.kind))
-  const traveling = recent.length >= 2 && recent.slice(-2).every(r => travel(r.kind))
-  let best
-  for (const {key, action} of options(view, memory.steps)) {
-    if (last?.interrupted && last.key === key) continue
-    const {kind} = action
-    const stat = trials[key]
-    const attempts = stat?.attempts ?? 0
-    const effects = stat?.effects ?? 0
-    const motion = travel(kind)
-    const group = motion || kind === 'turn' ? 'travel' : kind === 'craft' ? 'craft' : 'interact'
-    // Favor untested experiments and repeat effects that have held up.
-    // Recent failures and harm matter even after many earlier successes.
-    let score = 1.4 / Math.sqrt(1 + attempts) + (effects - 3 * (stat?.harm ?? 0)) / (attempts + 2)
-    // Repeat a useful experiment when its observed output is missing.
-    // When we already have some, spend the inputs on new questions.
-    if (stat?.yields) {
-      const stocked = stat.goods?.some(item => count(view.inventory, item) > 0)
-      score += stocked ? -0.45 : 0.4 * stat.yields / attempts
+  const alert = warning(memory, view)
+  const encounter = view.creatures?.some(e => e.distance <= 3)
+  let study = !alert && !encounter && focus === 'balanced' ? memory.lab?.active : undefined
+  const plan = purpose(memory, view, focus, alert, encounter)
+  const {all, tests, aimed} = candidates(view, memory, recent.at(-1), study, plan)
+  const focused = all.filter(pool => group(pool[0].action.kind) === focus)
+  let pools = focused.length && random(model) < .8 ? focused : all
+  if (alert) pools = recoveryOptions(all, recent.at(-1), view)
+  else if (encounter) pools = all.filter(([{action}]) => ['attack', 'walk', 'jump', 'swim', 'turn'].includes(action.kind))
+  let testing = false
+  // Reserve an unrestricted exploration draw on every step. Questions direct
+  // a short experiment, never an entire route or a fixed progression.
+  const draw = plan && !alert && !encounter ? random(model) : undefined
+  const free = draw >= .75
+  const reviewing = study?.source?.startsWith('Day ') && tests.length
+  const follow = plan && !free && !reviewing && (plan.kind === 'endure' ||
+    aimed.length && (draw < .55 || !tests.length))
+  if (follow && aimed.length) pools = aimed
+  if ((free || follow) && !reviewing) study = undefined
+  if (study && !free && tests.length && (plan || random(model) < .7)) {
+    pools = tests
+    testing = true
+    if (study.family === 'compare') {
+      const counts = tests.map(([option]) => study.trials.filter(row => row.kind === option.action.kind).length)
+      pools = tests.filter((_, i) => counts[i] === Math.min(...counts))
+    } else if (study.family === 'combine') {
+      const unseen = tests.flat().filter(o => !memory.trials[o.key]?.since)
+      if (unseen.length) {
+        const size = Math.min(...unseen.map(o => o.action.grid.filter(Boolean).length))
+        pools = [unseen.filter(o => o.action.grid.filter(Boolean).length === size)]
+      }
     }
-    if (group === focus) score += 0.65
-    if (traveling && group !== 'travel') score += 0.85
-    if (motion) score += (stationary ? 2.5 : 0.32) + 0.32 / (1 + triedHere) - (familiar ? 0.2 : 0)
-    if (kind === 'turn') {
-      const visits = here?.directions[heading(view.yaw + action.degrees)] ?? 0
-      score += (stalled || triedHere > 2 ? 1.3 : -0.45) - 0.1 * Math.min(visits, 5)
-      if (familiar && !visited(action.degrees)) score += 1
-      if (last?.kind === 'turn') score -= 2
-    }
-    if (kind === 'pickup') score += 1.2 / Math.sqrt(1 + attempts - effects)
-    if (kind === 'craft') score += 0.15
-    if (last?.key === key) score -= last.effect ? 0.45 : 1.75
-    if (!motion && recent.slice(-4).some(r => r.kind === kind)) score -= 0.6
-    if (!best || score > best.score) best = {action, key, score}
   }
-  const {kind, target} = best.action
-  const question = {
-    walk: 'How far can I walk here?', jump: 'Can I get farther by jumping?',
-    swim: 'Can I move through this or rise?', turn: 'Will turning reveal a different surface?',
-    mine: 'Will this change the ' + target?.name + ' I see?',
-    pickup: 'Can I reach the ' + target?.name + ' and collect it?',
-    craft: 'Does this arrangement produce anything?', place: 'Can I leave this here?'
-  }[kind]
-  const trial = trials[best.key]
-  const evidence = trial
-    ? 'I saw the effect ' + trial.effects + ' out of ' + trial.attempts + ' times in similar conditions.'
-    : 'This is a new experiment for me.'
+  for (const option of pools.flat()) {
+    option.inputs = features(model, view, recent, near, visited, option)
+    option.prediction = predict(weights, option.inputs)
+    option.evidence = assess(memory, view, option.action, alert)
+    const {risk, help} = option.evidence
+    const investigate = option.evidence.inspect ? 1.15 : 0
+    const protection = follow ? hazard(memory, view, option.action.kind, plan) : 0
+    option.score = (alert ? .35 : 1) * option.prediction.value + help - risk + investigate - protection
+  }
+  // Random exploration samples verbs uniformly, then targets. Under an
+  // alarm, keep exploring possible escapes, with less random variation.
+  const epsilon = alert ? .12 : near ? .65 : .16 + .55 / Math.sqrt(1 + model.trained / 8)
+  const exploring = !model.trained || random(model) < epsilon
+  const ranked = pools.flat().sort((a, b) => b.score - a.score)
+  const best = exploring ? pick(model, pick(model, pools)) : ranked[0]
+  const trial = memory.trials[best.key]
   const example = trial?.example
-  const recall = example?.changes.length
-    ? ' At step ' + example.step + ' my inventory changed by ' + example.changes.join(', ') + '.' : ''
-  const trail = kind === 'turn' && familiar && !visited(best.action.degrees)
-    ? ' I remember the area ahead, but have no record of visiting the next area in this direction.' : ''
-  return {...best, reason: question + ' ' + evidence + recall + trail}
+  const alternatives = []
+  for (const other of ranked) {
+    if (other.key === best.key || alternatives.some(x => x.kind === other.action.kind)) continue
+    alternatives.push({kind: other.action.kind, key: other.key, value: other.score})
+    if (alternatives.length === 2) break
+  }
+  const decision = {
+    matching: matches(study, best.action, best.key, view),
+    trained: model.trained, exploring, near, testing, choices: ranked.length, focus: alert ? 'recovery' : pools === all ? 'balanced' : focus,
+    score: best.score, adjusted: !!alert || ranked.some(o => o.evidence.risk),
+    attempts: trial?.since?.attempts ?? 0, effects: trial?.since?.effects ?? 0,
+    example: example?.step >= model.start && example.changes.length ? {step: example.step, changes: example.changes} : null,
+    prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
+  }
+  if (alert) decision.safety = {cause: alert, question: best.evidence.inspect ?
+    'I felt a push. What’s behind me?' : safetyQuestion(alert, view), ...best.evidence}
+  const pursuit = plan?.kind === 'paused' ? 'paused' : follow ? 'pursue' : testing ? 'study' : 'explore'
+  const goal = goalBadge(plan, pursuit)
+  const reason = follow && aimed.length ? plan.goal.question + ' ' + plan.note +
+    (plan.step ? ' from step ' + plan.step : '') + '.' +
+    (plan.hits ? ' I observed it on ' + plan.hits + ' of ' + plan.attempts + ' changes here.' : '') :
+    explain(best.action, decision)
+  return {action: best.action, key: best.key, inputs: best.inputs, decision, goal,
+    study: studyBadge(study), reason}
 }
 
 function trim(entries, limit) {
@@ -148,18 +329,29 @@ function trim(entries, limit) {
   }
 }
 
-export function learn(memory, before, choice, result, after) {
+export function learn(memory, before, choice, result, after, fatal = null) {
   const step = ++memory.steps
   const {action: {kind}, key} = choice
+  const {model} = memory
+  const pending = {step, kind, key, reason: choice.reason, grid: choice.action.grid, decision: choice.decision,
+    health: undefined, damage: undefined, beforeDamage: undefined, recovered: undefined, review: undefined,
+    target: choice.action.target?.pos, day: before.day, tick: before.tick}
   if (!after) {
     // A disconnect gives no evidence of success or failure. A death is observable.
+    const entry = {...pending, result, interrupted: true, pos: before.pos, changes: [], effect: undefined, nearby: [],
+      reward: undefined, newRegion: false}
     if (result === 'death') {
       const stat = memory.trials[key] ??= {attempts: 0, effects: 0, harm: 0}
       stat.attempts++
       stat.harm++
+      const since = stat.since ??= {attempts: 0, effects: 0}
+      since.attempts++
       stat.last = step
-    }
-    const entry = {step, kind, key, result, interrupted: true, pos: before.pos, changes: []}
+      entry.reward = noteSafety(memory, before, after, entry, fatal)
+      train(model, choice.inputs, {step, reward: entry.reward, effect: false, gain: false, terminal: true, harm: true})
+    } else breakSequence(model)
+    advanceGoal(memory, before, choice, entry, null)
+    recordStudy(memory, before, choice, entry)
     memory.recent = [...memory.recent.slice(-7), entry]
     return entry
   }
@@ -172,13 +364,15 @@ export function learn(memory, before, choice, result, after) {
     if (n > 0) gains.push(item)
   }
   const distance = changed(before.pos, after.pos)
-  const harm = after.health < before.health
+  const harm = after.damage > 0 || after.health < before.health
+  const newRegion = region(before.pos) !== region(after.pos) && !(memory.places[region(after.pos)]?.last >= model.start)
+  const newLabels = observeLabels(model, after)
   const first = []
   for (const view of [before, after]) {
     const area = region(view.pos)
     const place = memory.places[area] ??= {directions: {}, last: step}
     place.last = step
-    for (const {name, pos} of [...view.blocks, ...view.drops]) {
+    for (const {name, pos} of [...view.blocks, ...view.drops, ...(view.creatures ?? [])]) {
       if (!Object.hasOwn(memory.sightings, name)) {
         memory.sightings[name] = {first: step, pos}
         first.push(name)
@@ -196,26 +390,54 @@ export function learn(memory, before, choice, result, after) {
   else if (kind === 'craft') effect = gains.some(item => result.startsWith('crafted ') && result.endsWith(' ' + item))
   else if (kind === 'place') effect = result === 'Placement observed'
   else if (kind === 'mine') effect = result === 'Target changed in view'
+  else if (kind === 'use') effect = ['State changed after use', 'An interface opened', 'Opened a 3×3 grid'].includes(result)
+  else if (kind === 'attack') effect = ['Creature took a hit', 'Creature fell after contact'].includes(result)
   else effect = count(after.inventory, choice.action.target.name) > count(before.inventory, choice.action.target.name)
 
   const stat = memory.trials[key] ??= {attempts: 0, effects: 0, harm: 0}
   stat.attempts++
   stat.effects += Number(effect)
+  const since = stat.since ??= {attempts: 0, effects: 0}
+  since.attempts++
+  since.effects += Number(effect)
   stat.harm += Number(harm)
   stat.last = step
   const nearby = kind === 'mine' ? after.drops.filter(drop =>
     !before.drops.some(d => d.name === drop.name) &&
     Math.hypot(...drop.pos.map((v, i) => v - choice.action.target.pos[i] - 0.5)) < 1.5
   ).map(d => d.name) : []
+  const opened = kind === 'use' && result === 'Opened a 3×3 grid'
+  const newGrid = opened && !memory.grids?.[choice.action.target.name]
+  if (opened) {
+    const interfaces = memory.grids ??= {}
+    interfaces[choice.action.target.name] ??= {side: 3, first: step}
+  }
   if (effect && ['craft', 'mine', 'pickup'].includes(kind) && (gains.length || nearby.length)) {
     stat.yields = (stat.yields ?? 0) + 1
     stat.goods = [...new Set([...gains, ...nearby])]
   }
-  if (effect) stat.example = {step, result, changes, nearby}
+  if (effect) stat.example = {step, result, changes, nearby, grid: choice.action.grid}
+  // Intrinsic feedback comes from the observed transition. Revisiting the
+  // same points and repeating a familiar change earns little or no credit.
+  const recent = memory.recent.filter(r => r.step >= model.start && !r.interrupted)
+  const separation = Math.min(...[before, ...recent].map(row => displacement(row.pos, after.pos)))
+  const progress = Math.min(1, Math.max(0, separation - .15) / 1.75)
+  const newGain = gains.some(name => !count(before.inventory, name))
+  const distinct = effect && !recent.some(r => r.key === key && r.effect)
+  const surprise = choice.decision.prediction ? Math.abs(Number(effect) - choice.decision.prediction.effect) : 0
+  const information = (.3 + .42 * surprise) / Math.sqrt(since.attempts)
   const entry = {
-    step, kind, key, effect, result, changes, first, nearby, pos: after.pos,
-    distance: +distance.toFixed(2), health: after.health - before.health
+    ...pending, effect, result, changes, first, nearby, newGrid, pos: after.pos, newRegion,
+    distance: +distance.toFixed(2), rise: +(after.pos[1] - before.pos[1]).toFixed(2),
+    health: +(after.health - before.health).toFixed(2), reward: 0
   }
+  const reward = noteSafety(memory, before, after, entry) ?? Math.min(1, -.12 + .16 * progress + .24 * Number(newRegion) +
+    .52 * Number(!!newLabels.length) + .27 * Number(newGain) + .18 * Number(distinct) + .8 * Number(newGrid) + information)
+  entry.reward = +reward.toFixed(3)
+  train(model, choice.inputs, {reward, effect, gain: !!gains.length, harm, step, night: before.nightStarted})
+  awardSurvival(memory, before, entry, after)
+  advanceGoal(memory, before, choice, entry, after)
+  recordStudy(memory, before, choice, entry)
   memory.recent = [...memory.recent.slice(-7), entry]
   // Bounded working memory. Older field journal pages remain readable.
   trim(memory.places, 512)

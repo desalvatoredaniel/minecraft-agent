@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { encode, freshModel, predict, train, unpack } from './brain.mjs'
 import { choose, layouts, learn, newMemory } from './mind.mjs'
 
 const view = (more = {}) => ({
@@ -9,20 +10,46 @@ const view = (more = {}) => ({
 const target = {name: 'a', pos: [1, 3, 0], face: [0, 1, 0], distance: 2}
 const move = (n = 2) => view({pos: [0, 3, -n]})
 
-test('empty learner uses symbols as equality keys and never offers unseen ingredients', () => {
-  const memory = newMemory()
+// Exercise the real candidate generator without prescribing a trained choice.
+function obtain(memory, before, kind) {
+  for (let i = 0; i < 500; i++) {
+    const choice = choose(memory, before)
+    if (choice.action.kind === kind) return choice
+  }
+  throw Error('Expected an exploration sample for ' + kind)
+}
+
+test('a blank network gives every control the same prediction and knows no labels', () => {
+  const memory = newMemory(22)
   assert.deepEqual(Object.keys(memory.trials), [])
   assert.deepEqual(Object.keys(memory.sightings), [])
-  assert.deepEqual([...layouts({})], [])
-  assert.equal(choose(memory, view(), 'craft').action.kind, 'walk')
-  for (const name of ['mystery', 'stone', 'oak_log']) {
-    const known = view({inventory: {[name]: 1}})
-    assert.deepEqual(choose(memory, known, 'craft').action, {kind: 'craft', grid: [name, null, null, null]})
-    const close = view({blocks: [{...target, name}]})
-    assert.equal(choose(memory, close, 'interact').action.kind, 'mine')
-    const far = view({blocks: [{...target, name, distance: 5}]})
-    assert.notEqual(choose(memory, far, 'interact').action.kind, 'mine')
+  assert.deepEqual(memory.model.seen, [])
+  const weights = unpack(memory.model)
+  for (const kind of ['walk', 'jump', 'swim', 'turn', 'mine', 'place', 'pickup', 'craft']) {
+    assert.deepEqual(predict(weights, encode(kind, ['abc', 'def'])), {value: 0, effect: .5, gain: .5})
   }
+  assert.equal(choose(memory, view()).decision.prediction, null)
+  assert.deepEqual([...layouts({})], [])
+  const kinds = new Set()
+  for (let i = 0; i < 100; i++) kinds.add(choose(memory, view({blocks: [{...target, distance: 5}]})).action.kind)
+  assert.deepEqual(kinds, new Set(['walk', 'turn', 'jump']))
+})
+
+test('renaming every item leaves the features, training and choices identical', () => {
+  function run(name) {
+    const memory = newMemory(13)
+    const sample = view({inventory: {[name]: 3}, blocks: [{...target, name}], drops: [{...target, name}]})
+    const kinds = new Set()
+    for (let i = 0; i < 120; i++) {
+      const choice = choose(memory, sample)
+      kinds.add(choice.action.kind)
+      if (choice.action.grid) assert.ok(choice.action.grid.every(x => !x || x === name))
+      learn(memory, sample, choice, 'no output', sample)
+    }
+    for (const k of ['walk', 'jump', 'turn', 'mine', 'place', 'pickup', 'craft']) assert.ok(kinds.has(k), k)
+    return memory.model.weights
+  }
+  assert.ok(run('mystery') === run('oak_log'))
 })
 
 test('blind layouts include mixed, vertical, horizontal and square trials within stock', () => {
@@ -32,56 +59,105 @@ test('blind layouts include mixed, vertical, horizontal and square trials within
   assert.ok(grids.every(g => g.split('a').length <= 2))
 })
 
-test('same observation leads to a different choice after evidence, independent of recent actions', () => {
-  const memory = newMemory()
-  const initial = choose(memory, view())
-  assert.equal(initial.action.kind, 'walk')
-  for (let n = 0; n < 5; n++) learn(memory, view(), initial, 'Held movement controls', view())
-  memory.recent = []
-  memory.places = {}
-  assert.equal(choose(memory, view()).action.kind, 'jump')
-  assert.equal(choose(memory, view({wet: true})).action.kind, 'swim')
-  assert.equal(memory.trials[initial.key].effects, 0)
-  assert.equal(memory.trials[initial.key].attempts, 5)
+test('SGD learns opposite outcomes, applies delayed credit and bounds its replay memory', () => {
+  const model = freshModel(1, 123)
+  const move = encode('walk', ['test'])
+  const hold = encode('jump', ['test'])
+  train(model, move, {reward: 0, effect: true, gain: false})
+  train(model, hold, {reward: 1, effect: false, gain: true})
+  assert.equal(model.replay[0].value, .55)
+  train(model, move, {reward: -1, effect: true, gain: false, terminal: true})
+  assert.equal(model.replay[0].value, .55 - .55 ** 2)
+  train(model, hold, {reward: 1, effect: false, gain: true})
+  assert.equal(model.replay[2].value, -1, 'a death interrupts the return')
+  for (let i = 0; i < 180; i++) {
+    const good = i % 2
+    train(model, good ? move : hold, {reward: good ? 1 : -1, effect: good, gain: !good})
+  }
+  const weights = unpack(model)
+  assert.equal(model.replay.length, 128)
+  assert.equal(model.trained, 184)
+  assert.ok(predict(weights, move).effect > .9)
+  assert.ok(predict(weights, hold).effect < .1)
+  assert.ok(predict(weights, hold).gain > .9)
+  assert.ok(predict(weights, move).value > predict(weights, hold).value)
 })
 
-test('failed travel explores other headings and recognizes negative turns across north', () => {
-  const memory = newMemory()
-  const v = view({yaw: 90})
-  learn(memory, v, choose(memory, v), 'held', v)
-  learn(memory, view(), choose(newMemory(), view()), 'held', view())
-  assert.equal(choose(memory, view()).action.degrees, -90)
-  memory.places['0,0,0'].directions = {6: 2}
-  assert.equal(choose(memory, view()).action.degrees, 90)
+test('when the environment reverses, the same model learns a different control from outcomes alone', () => {
+  const memory = newMemory(42)
+  let at = 0
+  for (const successful of ['jump', 'walk', 'jump']) {
+    let decisions = 0, correct = 0
+    for (let i = 0; i < 180; i++) {
+      const before = move(at)
+      const choice = choose(memory, before)
+      if (choice.action.kind === successful) at += 2
+      if (i >= 80 && !choice.decision.exploring) {
+        decisions++
+        correct += Number(choice.action.kind === successful)
+        assert.ok(choice.decision.alternatives.every(other => other.value <= choice.decision.prediction.value))
+      }
+      learn(memory, before, choice, 'Held movement controls', move(at))
+    }
+    assert.ok(decisions > 50)
+    assert.ok(correct / decisions > .9, successful + ' should be learned')
+  }
 })
 
-test('health loss reduces preference even if movement succeeded', () => {
-  const memory = newMemory()
-  const choice = choose(memory, view())
-  learn(memory, view(), choice, 'moved', {...move(), health: 16})
-  memory.recent = []
-  memory.places = {}
-  const alternative = choose(memory, view())
-  assert.equal(alternative.action.kind, 'jump')
-  learn(memory, view(), alternative, 'moved', move())
-  memory.recent = []
-  memory.places = {}
-  assert.equal(memory.trials[choice.key].effects, 1)
+test('a spin loop near one spot loses novelty and encourages broad experiments', () => {
+  const memory = newMemory(17)
+  const v = view({wet: true, blocks: [target], inventory: {a: 9}})
+  const turn = obtain(memory, v, 'turn')
+  const next = {...v, blocks: [{...target, name: 'b'}]}
+  const first = learn(memory, v, turn, 'Turned', next)
+  for (let i = 0; i < 6; i++) learn(memory, v, turn, 'Turned', next)
+  const repeat = memory.recent.at(-1)
+  assert.ok(first.reward > 0)
+  assert.ok(repeat.reward < 0)
+  assert.ok(choose(memory, v).decision.near)
+  const kinds = new Set()
+  for (let i = 0; i < 100; i++) kinds.add(choose(memory, v).action.kind)
+  for (const k of ['swim', 'turn', 'walk', 'jump', 'place', 'mine', 'craft']) assert.ok(kinds.has(k))
+})
+
+test('moving into a new region earns credit, health loss overrides progress and a disconnect never trains', () => {
+  const memory = newMemory(14)
+  const choice = obtain(memory, view(), 'walk')
+  const success = learn(memory, view(), choice, 'moved', move())
+  assert.equal(success.newRegion, true)
+  assert.ok(success.reward > .5)
+  assert.ok(success.reward < .9, 'distance alone should not dominate discovery')
+  assert.equal(learn(memory, view(), choice, 'moved', {...move(5), health: 16}).reward, -2.25)
   assert.equal(memory.trials[choice.key].harm, 1)
-  assert.equal(choose(memory, view()).action.kind, 'jump')
-  memory.trials[choice.key].harm = 0
-  assert.equal(choose(memory, view()).action.kind, 'walk')
+  const before = memory.model.weights
+  learn(memory, view(), choice, 'interrupted', null)
+  assert.equal(memory.model.trained, 2)
+  assert.equal(memory.model.weights, before)
+  assert.equal(memory.model.replay.at(-1).terminal, true)
+  assert.notEqual(choose(memory, view()).key, choice.key)
+})
+
+test('a successful craft contributes measured evidence to the next matching experiment', () => {
+  const memory = newMemory(66)
+  const start = view({inventory: {x: 1}})
+  const attempt = obtain(memory, start, 'craft')
+  assert.deepEqual(attempt.action.grid, ['x', null, null, null])
+  learn(memory, start, attempt, 'crafted 1 y', view({inventory: {y: 1}}))
+  const next = obtain(memory, start, 'craft')
+  assert.match(next.reason, /step 1.*\+1 y/)
+  assert.equal(next.decision.effects, 1)
+  assert.ok(next.decision.prediction.gain > .5)
 })
 
 test('a pickup requires the matching item and an output requires evidence from crafting', () => {
-  const memory = newMemory()
+  const memory = newMemory(41)
   const before = view({drops: [target]})
-  const pickup = choose(memory, before)
+  const pickup = obtain(memory, before, 'pickup')
   assert.equal(pickup.action.kind, 'pickup')
   const other = view({inventory: {b: 1}})
   assert.equal(learn(memory, before, pickup, 'held', other).effect, false)
   assert.equal(learn(memory, before, pickup, 'held', view({inventory: {a: 1}})).effect, true)
-  const grid = choose(newMemory(), other, 'craft')
+  const grid = obtain(memory, other, 'craft')
   assert.equal(learn(memory, other, grid, 'no output', view({inventory: {b: 1, c: 1}})).effect, false)
   assert.equal(learn(memory, other, grid, 'crafted 2 a', other).effect, false)
   const result = learn(memory, other, grid, 'crafted 2 a', view({inventory: {a: 2}}))
@@ -90,58 +166,21 @@ test('a pickup requires the matching item and an output requires evidence from c
   assert.equal(memory.trials[grid.key].yields, 1)
 })
 
-test('repeated travel yields experiments even after many successful strides', () => {
-  const memory = newMemory()
-  const kinds = new Set()
-  for (let n = 0; n < 50; n++) {
-    const before = view({pos: [n, 3, 0], blocks: [target], inventory: {a: 3}})
-    const choice = choose(memory, before)
-    kinds.add(choice.action.kind)
-    learn(memory, before, choice, 'no output', {...before, pos: [n + 2, 3, 0]})
-  }
-  for (const kind of ['walk', 'jump', 'mine', 'place', 'craft']) assert.ok(kinds.has(kind), kind)
-})
-
-test('reproduces an observed output when missing but tries a new arrangement when stocked', () => {
-  const memory = newMemory()
-  const start = view({inventory: {x: 4}})
-  const known = choose(memory, start, 'craft')
-  const withOutput = view({inventory: {x: 3, y: 1}})
-  learn(memory, start, known, 'crafted 1 y', withOutput)
-  memory.recent = []
-  const repeat = choose(memory, start, 'craft')
-  assert.deepEqual(repeat.action.grid, known.action.grid)
-  assert.match(repeat.reason, /step 1.*\+1 y/)
-  const next = choose(memory, withOutput, 'craft')
-  assert.equal(next.action.kind, 'craft')
-  assert.notDeepEqual(next.action.grid, known.action.grid)
-})
-
 test('a different inventory gain cannot confirm a claimed output', () => {
-  const memory = newMemory()
+  const memory = newMemory(44)
   const start = view({inventory: {x: 1}})
-  const craft = choose(memory, start, 'craft')
+  const craft = obtain(memory, start, 'craft')
   const entry = learn(memory, start, craft, 'crafted 1 y', view({inventory: {z: 2}}))
   assert.equal(entry.effect, false)
 })
 
 test('only newly visible drops near the changed target are recorded as nearby', () => {
-  const memory = newMemory()
+  const memory = newMemory(44)
   const start = view({blocks: [target]})
-  const attempt = choose(memory, start, 'interact')
+  const attempt = obtain(memory, start, 'mine')
   const finish = view({drops: [{...target, name: 'b'}, {...target, name: 'c', pos: [6, 3, 0]}]})
   const entry = learn(memory, start, attempt, 'Target changed in view', finish)
   assert.deepEqual(entry.nearby, ['b'])
   assert.deepEqual(entry.changes, [])
   assert.deepEqual(memory.trials[attempt.key].goods, ['b'])
-})
-
-test('favors a turn toward an unvisited area using memory alone', () => {
-  const memory = newMemory()
-  const start = view({pos: [1, 3, 1]})
-  for (const key of ['0,0,-1', '-1,0,0']) memory.places[key] = {directions: {}, last: 1}
-  assert.equal(choose(memory, start).action.degrees, -90)
-  assert.match(choose(memory, start).reason, /no record of visiting/)
-  memory.places = {}
-  assert.equal(choose(memory, start).action.kind, 'walk')
 })

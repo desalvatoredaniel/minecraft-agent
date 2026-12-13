@@ -46,7 +46,7 @@ test('private server uses fresh loopback settings, resumes its save and stops ex
   assert.equal(read('commands'), 'stop\n');
   assert.equal(read('eula'), '# test fixture\neula=true\n');
   const settings = read('settings').split('\n');
-  for (const line of ['gamemode=survival','difficulty=peaceful','server-ip=127.0.0.1',
+  for (const line of ['gamemode=survival','difficulty=easy','spawn-monsters=true','server-ip=127.0.0.1',
     'server-port=25589','online-mode=false','enable-rcon=false','enable-query=false']) {
     assert.ok(settings.includes(line), line);
   }

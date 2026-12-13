@@ -1,7 +1,7 @@
 // Dedicated encoder source. Only the spectator scene and synthesized game
 // audio enter this stream. There is no microphone, webcam or desktop capture.
 import { createScene } from './scene.js'
-import { drawHud, loadIcons } from './hud.js'
+import { drawHud, loadIcons, respawnNotice, sunriseNotice } from './hud.js'
 import { makeTrack, synthesize } from './sounds.js'
 
 const W = 1280, H = 720
@@ -17,7 +17,8 @@ const start = document.querySelector('button')
 const images = new Map()
 const logo = new Image()
 logo.src = '/pip.svg'
-let ready = false, pose, hud, current, track, recorder, live, lastFrame = 0, lastMessage = 0, inFlight = 0
+let ready = false, pose, hud, current, track, recorder, live, lastFrame = 0, lastMessage = 0
+let respawn, recap, recapUntil = 0, paused = false
 const game = createScene(world, () => { ready = true }, () => { ready = false }, true)
 const events = new EventSource('/events')
 const handlers = {
@@ -39,7 +40,14 @@ const handlers = {
   sound: cue => track?.feed('sound', cue, performance.now()),
   state(data) {
     live = data.status.startsWith('Exploring') || data.status === 'Choosing a question'
+    respawn = respawnNotice(data)
+    paused = data.status.startsWith('Paused')
     current = data.current
+    const review = sunriseNotice(current?.result)
+    if (review && review.day !== recap?.day) {
+      recap = review
+      recapUntil = performance.now() + 12000
+    }
     if (current) track?.feed(current.result ? 'end' : 'begin', current.result || current, performance.now())
     game.experiment(current)
   },
@@ -52,7 +60,7 @@ for (const [type, handle] of Object.entries(handlers)) {
     handle(JSON.parse(event.data))
   })
 }
-events.onerror = () => { live = false; track?.feed('reset', {}, 0) }
+events.onerror = () => { live = paused = false; respawn = null; track?.feed('reset', {}, 0) }
 
 function box(x, y, w, h) {
   pen.beginPath()
@@ -65,7 +73,7 @@ function caption(message, x, y, size, color, weight = 650) {
   pen.fillStyle = color
   pen.fillText(message, x, y)
 }
-function overlay() {
+function overlay(now) {
   const minutes = (Math.floor(pose.ticks * 60 / 1000) + 360) % 1440
   const clock = [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':')
   box(32, 28, 245, 58)
@@ -73,9 +81,16 @@ function overlay() {
   caption('Pip', 96, 65, 22, '#fcfff8', 750)
   caption('Day ' + (pose.day + 1), 145, 64, 17, '#c5edbd')
   caption(clock, 211, 64, 17, '#fcfff8')
+  if (recap && now < recapUntil && pose.day === recap.day) {
+    box(W - 413, 28, 381, 119)
+    caption(recap.heading, W - 390, 62, 23, '#f8d39a', 750)
+    caption(recap.tests, W - 390, 93, 18, '#fcfff8')
+    caption(recap.practice, W - 390, 120, 17, '#c5edbd')
+  }
   const q = current?.study
   const pursuing = current?.goal?.pursuit === 'pursue'
-  const text = pursuing ? current.goal.question : q?.question || current?.reason?.split('?')[0].replaceAll('_', ' ') + '?'
+  const text = pursuing ? current.goal.question : q?.question ||
+    (current?.reason ? current.reason.split('?')[0].replaceAll('_', ' ') + '?' : '')
   if (current && text) {
     const lines = ['']
     pen.font = '650 23px system-ui, sans-serif'
@@ -105,13 +120,22 @@ function frame(now) {
     pen.fillRect(0, 0, W, H)
     if (logo.naturalWidth) pen.drawImage(logo, 580, 228, 120, 120)
     pen.textAlign = 'center'
-    caption('Waiting for Pip to reconnect', W / 2, 420, 34, '#ebf6e8')
+    const death = respawn && now - lastMessage <= 12000
+    const message = death ? 'Pip died and is respawning' : paused ? 'Pip is taking a break' :
+      live && now - lastMessage <= 12000 ? 'Loading the landscape' : 'Waiting for Pip to reconnect'
+    caption(message, W / 2, 408, 34, '#ebf6e8')
+    if (death) caption(respawn, W / 2, 449, 21, '#c5edbd')
+    // Show that the camera is still running while the world reloads.
+    if (!paused) for (let i = 0; i < 3; i++) {
+      pen.fillStyle = Math.floor(now / 380) % 3 === i ? '#ffb453' : '#487052'
+      pen.fillRect(W / 2 - 34 + i * 28, 484, 12, 12)
+    }
     pen.textAlign = 'left'
     return
   }
   game.frame(now)
   pen.drawImage(world, 0, 0)
-  overlay()
+  overlay(now)
   start.disabled = false
 }
 requestAnimationFrame(frame)
@@ -140,29 +164,33 @@ function audioFeed() {
   return stream.stream.getAudioTracks()[0]
 }
 
-// Bound the queue if the encoder slows down. A broken stream is restarted
-// from live state. Old frames never accumulate for hours.
+// Send binary WebM on a private loopback connection. USB, system input,
+// browser profile and desktop streams are never requested.
 start.onclick = () => {
   const source = screen.captureStream(30)
   source.addTrack(audioFeed())
+  const pipe = new WebSocket(Reflect.get(window, 'frameURL'))
   recorder = new MediaRecorder(source, {mimeType: 'video/webm;codecs=vp8,opus', videoBitsPerSecond: 5200000})
-  let sending = Promise.resolve()
-  recorder.ondataavailable = event => {
-    if (!event.data.size) return
-    if (++inFlight > 12) { recorder.stop(); return }
-    sending = sending.then(async () => {
-      const url = await new Promise(resolve => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(String(reader.result))
-        reader.readAsDataURL(event.data)
-      })
-      // The MIME type itself contains a comma between the two codec names.
-      await Reflect.get(window, 'writePacket')(url.slice(url.lastIndexOf(',') + 1))
-      inFlight--
-    })
+  let complete = false
+  const stop = () => { if (recorder.state !== 'inactive') recorder.stop() }
+  pipe.onopen = () => {
+    if (complete) pipe.close(1000)
+    else recorder.start(500)
   }
-  recorder.onstop = () => { void sending.finally(() => Reflect.get(window, 'finished')()) }
-  recorder.start(500)
+  pipe.onclose = stop
+  pipe.onerror = () => { throw Error('Local video connection failed') }
+  recorder.ondataavailable = event => {
+    if (!event.data.size || pipe.readyState !== WebSocket.OPEN) return
+    if (pipe.bufferedAmount + event.data.size > 8 * 1024 * 1024) {
+      pipe.close(4001)
+      stop()
+      return
+    }
+    pipe.send(event.data)
+  }
+  recorder.onstop = () => {
+    if (pipe.readyState === WebSocket.OPEN) pipe.close(complete ? 1000 : 4002)
+  }
   start.hidden = true
-  Reflect.set(window, 'endCapture', () => recorder.stop())
+  Reflect.set(window, 'endCapture', () => { complete = true; stop() })
 }

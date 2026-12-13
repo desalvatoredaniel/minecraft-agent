@@ -1,6 +1,6 @@
 import { createScene } from './scene.js'
 import { gameSound } from './audio.js'
-import { liveHud } from './hud.js'
+import { liveHud, respawnNotice } from './hud.js'
 
 const el = id => document.getElementById(id)
 const clean = text => text.replaceAll('_', ' ')
@@ -300,15 +300,17 @@ function drawTrail() {
 new ResizeObserver(drawTrail).observe(trail)
 
 function status() {
-  const live = !offline && (!!current || state?.status === 'Choosing a question')
+  const returning = !offline && respawnNotice(state)
+  const live = !offline && !returning && (!!current || state?.status === 'Choosing a question')
   el('status').toggleAttribute('data-live', live)
-  const label = offline ? (state ? 'Offline' : 'Connecting') : live ? 'Live' :
+  const label = offline ? (state ? 'Offline' : 'Connecting') : returning ? 'Respawning' : live ? 'Live' :
     state?.status.startsWith('Paused') ? 'Paused' : state?.status === 'Stopped' ? 'Stopped' : 'Connecting'
   el('status').textContent = label
   const loading = stage.dataset.mode === 'trail' ? !pose : !ready
   el('banner').hidden = live && !loading
   el('banner').querySelector('span').textContent = offline ? (state ? 'Reconnecting to Pip…' : 'Connecting to Pip…') :
-    !live ? state?.status || 'Connecting to Pip…' : 'Loading the landscape…'
+    returning ? 'Pip died · ' + returning + ' · Respawning…' :
+      !live ? state?.status || 'Connecting to Pip…' : 'Loading the landscape…'
 }
 
 function camera(mode) {

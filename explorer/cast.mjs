@@ -5,10 +5,10 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ffmpeg from '@ffmpeg-installer/ffmpeg'
 import { chromium } from 'playwright-core'
+import { cameraPipe } from './camera-pipe.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const origin = 'http://127.0.0.1:3078'
-const renderer = path.join(root, 'watch/cast.js')
 const studio = path.join(root, 'runs/explorer/broadcast')
 const streamProfile = ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'webm', '-i', 'pipe:0',
   '-map', '0:v:0', '-map', '0:a:0', '-pix_fmt', 'yuv420p', '-r', '30', '-c:v', 'libx264', '-threads', '3',
@@ -21,15 +21,12 @@ const streamProfile = ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'webm',
 export async function capture(output, {seconds = 0, signal = new AbortController().signal} = {}) {
   const browser = await chromium.launch({channel: 'chrome', headless: true,
     args: ['--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows']})
-  let encoder, timeout, health, stop, lastData
+  let encoder, pipe, timeout, health, stop, lastData
   try {
     const page = await browser.newPage({viewport: {width: 1280, height: 720}})
     await page.route('**/*', route => {
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
-      if (url.pathname === '/cast') return route.fulfill({contentType: 'text/html', body:
-        '<!doctype html><button disabled>Start</button><script type="module" src="/cast.js"></script>'})
-      if (url.pathname === '/cast.js') return route.fulfill({path: renderer, contentType: 'text/javascript'})
       return route.continue()
     })
     let done, fail
@@ -37,14 +34,8 @@ export async function capture(output, {seconds = 0, signal = new AbortController
     completed.catch(() => {})
     page.on('pageerror', e => fail(Error('Renderer error: ' + e.message)))
     page.on('crash', () => fail(Error('Camera stopped')))
-    await page.exposeFunction('finished', () => done())
-    await page.exposeFunction('writePacket', async payload => {
-      lastData = Date.now()
-      await new Promise((resolve, reject) => {
-        encoder.stdin.write(Buffer.from(payload, 'base64'), error => error ? reject(error) : resolve(undefined))
-      })
-    })
-    await page.goto(origin + '/cast')
+    const camera = await page.goto(origin + '/cast')
+    if (!camera?.ok()) throw Error('Restart the local spectator to serve the encoder camera.')
     await Promise.race([page.waitForSelector('button:enabled', {timeout: 35000}), completed])
     signal.throwIfAborted()
     encoder = spawn(ffmpeg.path, [...streamProfile, ...output], {stdio: ['pipe', 'ignore', 'pipe']})
@@ -54,6 +45,9 @@ export async function capture(output, {seconds = 0, signal = new AbortController
     const closed = once(encoder, 'close')
     closed.then(([code]) => { if (code !== 0) fail(Error('Encoder exited with code ' + code)) }, fail)
     encoder.stdin.on('error', () => fail(Error('Encoder input ended unexpectedly')))
+    pipe = await cameraPipe(origin, encoder.stdin, () => { lastData = Date.now() })
+    pipe.done.then(done, fail)
+    await page.evaluate(url => Reflect.set(globalThis, 'frameURL', url), pipe.url)
     await page.getByRole('button', {name: 'Start'}).click()
     lastData = Date.now()
     let stopping = false
@@ -70,6 +64,7 @@ export async function capture(output, {seconds = 0, signal = new AbortController
     }, 3000)
     console.log('Capturing Pip at 1280 × 720 with game sound.')
     await completed
+    if (!stopping) throw Error('Camera stopped before the requested end')
     encoder.stdin.end()
     const [code] = await closed
     if (code !== 0) throw Error('Encoder failed')
@@ -77,7 +72,12 @@ export async function capture(output, {seconds = 0, signal = new AbortController
     if (stop) signal.removeEventListener('abort', stop)
     clearTimeout(timeout)
     clearInterval(health)
-    if (encoder && encoder.exitCode == null) encoder.kill()
+    pipe?.close()
+    if (encoder && encoder.exitCode == null && encoder.signalCode == null) {
+      encoder.stdin.destroy()
+      // FFmpeg can ignore a normal stop while probing an empty input.
+      encoder.kill('SIGKILL')
+    }
     await browser.close()
   }
 }

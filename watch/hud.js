@@ -1,6 +1,29 @@
 // The spectator and diary renderer share one layout. Item textures come from
 // the existing local viewer. The health and food artwork is drawn here.
 const width = 900, height = 166
+
+const positive = n => Number.isSafeInteger(n) && n > 0
+
+// The camera receives an interrupted action and then a state with no
+// current action. A reconnect alone says nothing about whether Pip died.
+export function respawnNotice(state) {
+  if (state?.status !== 'I died. Rejoining') return null
+  const row = state.current?.result ?? state.recent?.at(-1)
+  if (!row?.interrupted || row.result !== 'death' || !positive(row.day) || !positive(row.step) ||
+      row.step !== state.steps) return null
+  return 'Day ' + row.day + '   /   Step ' + row.step.toLocaleString('en-US')
+}
+
+export function sunriseNotice(entry) {
+  const review = entry?.review
+  if (!positive(review?.day) || review.day + 1 !== entry.day || !positive(entry.step) ||
+      ![review.questions, review.surprises, review.practiced].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      review.practiced > 32 || review.surprises > review.questions || review.questions > entry.step) return null
+  const total = (n, word) => n.toLocaleString('en-US') + ' ' + word + (n === 1 ? '' : 's')
+  return {day: review.day, heading: 'Day ' + review.day + ' in review',
+    tests: total(review.questions, 'experiment') + '   ·   ' + total(review.surprises, 'surprise'),
+    practice: total(review.practiced, 'outcome') + ' rehearsed'}
+}
 const heart = [
   '.###..###.',
   '#+++##+++#',

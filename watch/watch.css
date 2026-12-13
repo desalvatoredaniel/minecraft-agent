@@ -60,7 +60,7 @@ main {display:grid;grid-template-columns:minmax(0,1fr) clamp(335px,27vw,440px);g
 #wet {border-left:1px solid #a8b5ad55;margin-left:3px;padding-left:10px;font:580 13px system-ui;color:#bfdefb}
 
 #banner {position:absolute;inset:0;background:#15221deb;display:flex;flex-direction:column;place-items:center;justify-content:center;gap:15px;font-size:16px;font-weight:550;z-index:-1;opacity:0}
-#banner:not([hidden]) {z-index:2;opacity:1;pointer-events:none}
+#banner:not([hidden]) {z-index:2;opacity:1;pointer-events:none;text-align:center;padding:12px}
 #caption {display:none}
 #stage:fullscreen #caption,#stage.expanded #caption {display:block;position:absolute;bottom:calc(30px + var(--bar-width) * .185);left:50%;transform:translateX(-50%);font-size:18px;font-weight:500;color:white;background:#101412e6;padding:13px 18px;border-radius:10px;pointer-events:none;max-width:700px;width:max-content;text-align:center}
 #fallback {font-size:13px;color:var(--warm);margin-top:10px}

@@ -14,6 +14,8 @@ const version = '1.16.4' // Prismarine's last 1.16 renderer, also used for 1.16.
 const tiles = path.join(assets, 'textures', version)
 const files = new Map([
   ['/', path.join(client, 'index.html')],
+  ['/cast', path.join(client, 'cast.html')],
+  ['/cast.js', path.join(client, 'cast.js')],
   ['/watch.css', path.join(client, 'watch.css')],
   ['/watch.js', path.join(client, 'watch.js')],
   ['/sounds.js', path.join(client, 'sounds.js')],
@@ -187,7 +189,8 @@ export async function startWatch(port = 3078) {
     // only in that isolated worker, with network access and imports disabled.
     res.setHeader('Content-Security-Policy', req.url === '/terrain-worker.js'
       ? "default-src 'none'; script-src 'unsafe-eval'; frame-ancestors 'none'"
-      : "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+      : "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" +
+        (req.url === '/cast' ? "; connect-src 'self' ws://127.0.0.1:*" : ''))
     const navigation = req.url === '/' && req.headers['sec-fetch-mode'] === 'navigate'
     if ('http://' + req.headers.host !== origin || (!navigation && (
       (req.headers.origin && req.headers.origin !== origin) ||

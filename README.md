@@ -15,6 +15,8 @@ The VS Code launcher is **First Contact • Explore**. The offline Survival serv
 
 Open the [local spectator](http://127.0.0.1:3078/) to follow Pip’s goal, questions, predictions and results. The spectator shows a reconstructed view with health, food and hotbar. Game sounds are synthesized from events. The camera uses no microphone, webcam or desktop capture.
 
+The broadcast shows a short notice while Pip is respawning. At dawn it shows the previous day’s experiment, surprise and practice counts for 12 seconds. The encoder opens a private `/cast` page on the running spectator. A single local WebSocket carries binary video to FFmpeg. Only the uploader sees the YouTube credential. Restart the spectator after updating its camera routes.
+
 ## How Pip learns
 
 - **What Pip gets.** Mineflayer supplies controls, physics and structured observations. Pip samples nearby surfaces with short sight lines, senses movement, inventory, injury and nearby entities, and tries actions including use and placement. The inventory grid starts small. An observed interaction can reveal more input cells. Pip places candidate inputs, checks the server preview, takes a result or returns the inputs and measures what changed. There are no recipe lookups, supplied seed, routes, item meanings or required game milestones.

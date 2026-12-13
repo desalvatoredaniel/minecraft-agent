@@ -3,10 +3,32 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
 import { creatureMarkers, follow, playerHud, snapshot, startWatch } from './watch.mjs'
-import { fillAt } from '../watch/hud.js'
+import { fillAt, respawnNotice, sunriseNotice } from '../watch/hud.js'
 import { newMemory, choose, learn } from './mind.mjs'
 
 const view = {pos: [0, 3, 0], inventory: {x: 1}, health: 20, wet: false, yaw: 90, blocks: [], drops: []}
+
+test('respawn notice requires a current recorded death and clears on a restored connection', () => {
+  const row = {step: 1825, day: 3, result: 'death', interrupted: true, pos: [3, 4, 6]}
+  const state = {status: 'I died. Rejoining', current: {result: row}, steps: row.step, recent: [row]}
+  assert.equal(respawnNotice(state), 'Day 3   /   Step 1,825')
+  assert.equal(respawnNotice({...state, current: null}), respawnNotice(state))
+  for (const other of [{status: 'Exploring · recovering'}, {status: 'Attempt interrupted. Reconnecting'}, {steps: 1826},
+    {current: {result: {...row, result: 'interrupted'}}}, {current: null, recent: []}]) {
+    assert.equal(respawnNotice({...state, ...other}), null)
+  }
+})
+
+test('sunrise camera recap uses bounded totals from the prior day only', () => {
+  const review = {day: 3, questions: 15, surprises: 1, practiced: 32, text: 'private'}
+  const row = {day: 4, step: 200, review}
+  assert.deepEqual(sunriseNotice(row), {day: 3, heading: 'Day 3 in review', tests: '15 experiments   ·   1 surprise',
+    practice: '32 outcomes rehearsed'})
+  for (const invalid of [{day: 5}, {questions: -1}, {surprises: 16}, {practiced: 33}, {questions: '15'}]) {
+    assert.equal(sunriseNotice({...row, review: {...review, ...invalid}}), null)
+  }
+  assert.equal(sunriseNotice(null), null)
+})
 test('monster markers preserve scale and position without user data, players or faraway creatures', () => {
   const entity = {id: 1, position: new Vec3(2, 64, 2), yaw: 1, type: 'mob', kind: 'Hostile mobs',
     width: .6, height: 2, username: 'private', metadata: {text: 'private'}}
@@ -78,10 +100,14 @@ test('read-only HTTP and SSE use fixed local assets and reject foreign origins a
   assert.equal(doc.status, 200)
   assert.match(await doc.text(), /Pip’s thoughts/)
   assert.doesNotMatch(doc.headers.get('Content-Security-Policy'), /unsafe-eval/)
+  assert.doesNotMatch(doc.headers.get('Content-Security-Policy'), /ws:/)
+  const camera = await get('/cast')
+  assert.match(camera.headers.get('Content-Security-Policy'), /connect-src 'self' ws:\/\/127\.0\.0\.1:\*/)
+  assert.match(await camera.text(), /src="\/cast.js"/)
   const worker = await get('/terrain-worker.js')
   assert.match(worker.headers.get('Content-Security-Policy'), /default-src 'none'; script-src 'unsafe-eval'/)
   await worker.body.cancel()
-  for (const file of ['/scene.js', '/audio.js', '/sounds.js', '/hud.js', '/three.js', '/atlas.png', '/blocks.json', '/item/dirt.png']) {
+  for (const file of ['/scene.js', '/cast.js', '/audio.js', '/sounds.js', '/hud.js', '/three.js', '/atlas.png', '/blocks.json', '/item/dirt.png']) {
     const asset = await get(file)
     assert.equal(asset.status, 200, file)
     await asset.body.cancel()

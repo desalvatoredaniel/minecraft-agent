@@ -1,19 +1,26 @@
 {
-  "name": "astra-jev-minecraft",
+  "name": "first-contact-explorer",
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": { "node": ">=22" },
   "scripts": {
-    "test": "node --test",
-    "probe": "node probe.mjs",
-    "postinstall": "node patch-pathfinder.mjs && node prepare-viewer.mjs"
+    "start": "node explorer/run.mjs",
+    "test": "node --test explorer/*.test.mjs",
+    "lint": "eslint explorer",
+    "typecheck": "tsc --noEmit --allowJs --checkJs --skipLibCheck --target es2022 --module nodenext explorer/*.mjs"
   },
   "dependencies": {
-    "canvas": "^3.2.3",
-    "minecraft-assets": "^1.19.0",
-    "mineflayer": "latest",
-    "mineflayer-pathfinder": "latest",
-    "prismarine-viewer": "latest",
-    "vec3": "latest"
+    "mineflayer": "4.39.0",
+    "vec3": "0.2.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.4",
+    "eslint": "9.39.4",
+    "globals": "14.0.0",
+    "prismarine-item": "1.18.0",
+    "prismarine-windows": "2.10.0",
+    "prismarine-world": "3.7.0",
+    "typescript": "5.9.3"
   }
 }

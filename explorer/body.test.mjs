@@ -1,0 +1,150 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { createRequire } from 'node:module'
+import { Vec3 } from 'vec3'
+import { perform, sense } from './body.mjs'
+
+// Exercise the same raycaster as the game client against opaque test shapes.
+function scene() {
+  const World = createRequire(import.meta.url)('prismarine-world')('1.16.5')
+  const world = new World().sync
+  const cells = new Map()
+  world.getBlock = p => {
+    const position = p.floored()
+    const name = cells.get(position.toString())
+    return { position, name, stateId: 88, shapes: name ? [[0, 0, 0, 1, 1, 1]] : [] }
+  }
+  const controls = []
+  const bot = {
+    world, blockAt: world.getBlock, health: 17, _client: new EventEmitter(),
+    entity: { position: new Vec3(0.5, 1, 0.5), eyeHeight: 1.62, yaw: 0, isInWater: true },
+    entities: {},
+    inventory: { items: () => [{ name: 'x', count: 3 }, { name: 'x', count: 2 }] },
+    setControlState(key, value) { controls.push([key, value]) },
+    clearControlStates() { controls.push('clear') },
+    async waitForTicks(ticks) { controls.push(ticks) },
+    async look(yaw) { this.entity.yaw = yaw },
+    async lookAt(point) { controls.push(point.toArray()) }
+  }
+  const wall = (z, name) => {
+    for (let x = -10; x <= 10; x++) {
+      for (let y = -8; y <= 12; y++) cells.set(new Vec3(x, y, z).toString(), name)
+    }
+  }
+  const drop = (z, name) => {
+    bot.entities[name] = { position: new Vec3(0.5, 1, z), getDroppedItem: () => ({ name }) }
+  }
+  return { bot, controls, wall, drop }
+}
+
+test('observations contain only first hits and exposed drops in the gaze sweep', () => {
+  const { bot, wall, drop } = scene()
+  wall(-3, 'near')
+  wall(-4, 'behind')
+  wall(2, 'back')
+  drop(-1, 'visible')
+  drop(-5, 'occluded')
+  drop(1, 'back')
+  drop(-12, 'far')
+  bot.entities.pending = { position: new Vec3(0.5, 1, -1), getDroppedItem() { throw Error('pending') } }
+  const { blocks, drops, ...self } = sense(bot)
+  assert.deepEqual(self, { pos: [0.5, 1, 0.5], yaw: 0, health: 17, wet: true, inventory: { x: 5 } })
+  assert.deepEqual(blocks[0], { name: 'near', pos: [0, 2, -3], face: [0, 0, 1], distance: 2.5 })
+  assert.ok(blocks.every(block => block.name === 'near' && block.distance <= 10))
+  assert.equal(new Set(blocks.map(block => block.pos.join())).size, blocks.length)
+  assert.deepEqual(drops, [{ name: 'visible', pos: [0.5, 1, -1], distance: 2.12 }])
+})
+
+test('turns change the field of view and distance limits hold without occlusion', async () => {
+  const { bot, wall, drop } = scene()
+  wall(-12, 'far')
+  wall(4, 'behind')
+  drop(-12, 'far')
+  assert.deepEqual(sense(bot).blocks, [])
+  assert.deepEqual(sense(bot).drops, [])
+  await perform(bot, { kind: 'turn', degrees: -90 })
+  assert.equal(sense(bot).yaw, 270)
+  await perform(bot, { kind: 'turn', degrees: -90 })
+  assert.equal(sense(bot).blocks[0].name, 'behind')
+})
+
+test('a missing pose during respawn never enters the raycaster', () => {
+  const { bot } = scene()
+  bot.world.raycast = () => assert.fail('invalid ray')
+  bot.entity.position.y = NaN
+  assert.throws(() => sense(bot), /valid player position/)
+})
+
+test('walk, jump and swim hold bounded controls, released even on a failed tick', async () => {
+  const { bot, controls } = scene()
+  for (const kind of ['walk', 'jump', 'swim']) {
+    await perform(bot, { kind })
+    assert.deepEqual(controls.splice(0), [
+      ['forward', true], ...(kind === 'walk' ? [] : [['jump', true]]),
+      kind === 'swim' ? 16 : 10, 'clear', 6
+    ])
+  }
+  bot.waitForTicks = async () => { throw Error('offline') }
+  await assert.rejects(perform(bot, { kind: 'walk' }), /offline/)
+  assert.equal(controls.at(-1), 'clear')
+})
+
+test('pickup approaches visible items and refuses a stale target', async () => {
+  const { bot, controls, drop, wall } = scene()
+  drop(-6, 'x')
+  const action = { kind: 'pickup', target: sense(bot).drops[0] }
+  await perform(bot, action)
+  assert.deepEqual(controls.splice(0), [[0.5, 1, -6], ['forward', true], 14, 'clear', 6])
+  wall(-3, 'barrier')
+  assert.match(await perform(bot, action), /no longer visible/)
+  assert.deepEqual(controls, ['clear', 6])
+})
+
+test('mining empties the hand and only counts a server update at the chosen target', async () => {
+  const { bot, wall } = scene()
+  wall(-3, 'a')
+  const target = sense(bot).blocks[0]
+  const action = { kind: 'mine', target }
+  bot.heldItem = { name: 'x' }
+  bot.inventory.firstEmptyInventorySlot = () => null
+  assert.match(await perform(bot, action), /No room/)
+  bot.inventory.firstEmptyInventorySlot = () => 40
+  bot.unequip = async () => { bot.heldItem = null }
+  bot.dig = async (block, force, face) => {
+    assert.equal(bot.heldItem, null)
+    assert.deepEqual(block.position.toArray(), target.pos)
+    assert.deepEqual(face.toArray(), target.face)
+    bot._client.emit('block_change', { location: block.position.offset(0, 1, 0), type: 0 })
+  }
+  assert.equal(await perform(bot, action), 'Digging attempted')
+  bot.dig = async block => bot._client.emit('acknowledge_player_digging', { location: block.position, block: 0 })
+  assert.equal(await perform(bot, action), 'Target changed in view')
+  bot.dig = async () => { throw Error('Digging aborted') }
+  assert.equal(await perform(bot, action), 'Digging stopped')
+  assert.deepEqual(bot._client.eventNames(), [])
+})
+
+test('placement uses only an inventory item and visible face within reach', async () => {
+  const { bot, wall, controls } = scene()
+  wall(-7, 'far')
+  const action = { kind: 'place', item: 'x', target: sense(bot).blocks[0] }
+  action.target.distance = 1
+  assert.match(await perform(bot, action), /reach/)
+  wall(-3, 'near')
+  action.target = sense(bot).blocks[0]
+  assert.match(await perform(bot, { ...action, item: 'y' }), /inventory/)
+  bot.equip = async item => { bot.heldItem = item }
+  bot.placeBlock = async (block, face) => {
+    assert.equal(bot.heldItem.name, 'x')
+    assert.equal(block.name, 'near')
+    assert.deepEqual(face.toArray(), [0, 0, 1])
+  }
+  assert.equal(await perform(bot, action), 'Placement observed')
+  bot.placeBlock = async () => { throw Error('Server refused to place x') }
+  assert.equal(await perform(bot, action), 'Placement refused')
+  assert.deepEqual(controls.slice(-3), [['sneak', true], 'clear', 6])
+  bot.placeBlock = async () => { throw Error('offline') }
+  await assert.rejects(perform(bot, action), /offline/)
+  assert.equal(controls.at(-1), 'clear')
+})

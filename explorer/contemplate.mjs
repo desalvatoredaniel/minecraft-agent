@@ -49,6 +49,7 @@ const ideas = {
   attention: ['how much of the world passes by unnoticed', /notice|miss|see|look|world|near|hidden/],
   survival: ['luck and learning on a night I survived', /luck|learn|surviv|safe|night|dark|alive|light/],
   doubt: ['what I can learn from being wrong', /guess|mistake|wrong|learn|doubt|trust|know/],
+  uncertainty: ['whether I can trust two memories that disagree', /memory|memories|trust|remember|doubt|answer/],
   patience: ['the difference between patience and going in circles', /again|wait|stop|let|give|keep|try|move/],
   purpose: ['what makes a choice mine', /decide|choice|choos|want|path|own/],
   memory: ['why I keep some memories', /forget|remember|memor|keep/]

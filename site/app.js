@@ -252,6 +252,7 @@ async function refresh() {
       library = await data('discoveries')
       known = s.version
       drawLibrary()
+      if (findEntry.value) drawEntries()
     }
   } catch {
     status()
@@ -290,10 +291,11 @@ for (const dialog of document.querySelectorAll('dialog')) {
   dialog.onclick = e => { if (e.target === dialog && !dialog.matches(':hover')) dialog.close() }
 }
 const picker = /** @type {HTMLSelectElement} */ (el('diary-day'))
+const findEntry = /** @type {HTMLInputElement} */ (el('find-entry'))
 const reading = () => /^#diary(?:\/|$)/.test(location.hash)
 const homeTitle = document.title
 let activeEntry, loadingEntry, entries = [], entryVersion = '', resumeReplay = false
-let earlierStep
+let earlierEvidence
 
 function updateArchive(list) {
   const id = JSON.stringify(list)
@@ -308,17 +310,39 @@ function updateArchive(list) {
     set('last-day', 'From Pip’s diary · Day ' + latest.day)
     set('last-title', latest.title)
   }
-  set('entry-count', format(list.length) + (list.length === 1 ? ' day' : ' days'))
   picker.replaceChildren(...list.map(e => new Option('Day ' + e.day, String(e.day))))
-  el('entry-list').replaceChildren(...list.map(({day, title}) => {
+  drawEntries()
+}
+
+// Use only the index and first sightings already downloaded. A search should
+// not fetch every day of play or send a reader's search terms to a server.
+function drawEntries() {
+  const normalize = value => value.toLowerCase().replaceAll('_', ' ').replace(/[’']/g, '').replace(/\s+/g, ' ').trim()
+  const query = normalize(findEntry.value)
+  const dayNumber = /^(?:day\s*|#)?(\d+)$/.exec(query)
+  const firsts = new Map()
+  if (query && !dayNumber) for (const {day, label} of library) {
+    if (day && normalize(label).includes(query) && !firsts.has(day)) firsts.set(day, label.replaceAll('_', ' '))
+  }
+  const list = entries.filter(e => dayNumber ? e.day === Number(dayNumber[1]) :
+    normalize(e.title).includes(query) || firsts.has(e.day))
+  set('entry-count', query ? format(list.length) + ' of ' + format(entries.length) :
+    format(list.length) + (list.length === 1 ? ' day' : ' days'))
+  const links = list.map(({day, title}) => {
     const link = make('a', '')
     link.href = '#diary/' + day
     link.dataset.day = String(day)
     link.append(make('span', '', 'Day ' + day), make('strong', '', title))
+    if (firsts.has(day)) link.append(make('small', '', 'Discovered ' + firsts.get(day)))
     return link
-  }))
+  })
+  const target = el('entry-list')
+  target.replaceChildren(...links)
+  if (!links.length && query) target.append(make('p', '', 'No matches. Try a day number, title or first discovery.'))
   if (activeEntry) highlight(activeEntry)
+  if (query) target.scrollTop = 0
 }
+findEntry.oninput = drawEntries
 
 function highlight(day) {
   const i = entries.findIndex(e => e.day === day)
@@ -359,9 +383,9 @@ function showEntry(entry, events) {
     (model ? 'A local language model wrote the question about life.' : 'The question about life was selected from written prompts.'))
   el('record').removeAttribute('open')
   el('proof').replaceChildren(...evidence.map(i => eventRow(events[i], true)))
-  function chooseTimeline(number, focusStep = undefined) {
+  function chooseTimeline(number, focus = undefined) {
     days.value = String(number)
-    earlierStep = focusStep
+    earlierEvidence = focus
     const all = /** @type {HTMLButtonElement} */ (document.querySelector('button[data-filter="all"]'))
     all.click()
     status()
@@ -371,8 +395,9 @@ function showEntry(entry, events) {
   const {origin} = entry
   link.hidden = !origin || !report.days.includes(origin.day)
   if (!link.hidden) {
-    link.textContent = 'Original layout · Day ' + origin.day + ', step ' + format(origin.step) + ' →'
-    link.onclick = () => chooseTimeline(origin.day, origin.step)
+    link.textContent = (origin.type === 'study' ? 'Earlier test' : 'Original layout') +
+      ' · Day ' + origin.day + ', step ' + format(origin.step) + ' →'
+    link.onclick = () => chooseTimeline(origin.day, origin)
   }
   el('waiting').hidden = true
   el('letter').hidden = false
@@ -433,11 +458,12 @@ function route() {
     document.title = homeTitle
     if (report) {
       broadcast(report.video)
-      const step = earlierStep
-      earlierStep = undefined
+      const origin = earlierEvidence
+      earlierEvidence = undefined
       showDay(true).then(() => {
-        if (!Number.isSafeInteger(step) || reading()) return
-        const item = el('events').querySelector('li.craft[data-id^="' + step + '/"]')
+        if (!Number.isSafeInteger(origin?.step) || reading() || getDay() !== origin.day) return
+        const kind = origin.type === 'study' ? 'study' : 'craft'
+        const item = el('events').querySelector('li.' + kind + '[data-id^="' + origin.step + '/"]')
         if (item) {
           item.querySelector('details').open = true
           item.scrollIntoView({block: 'center'})

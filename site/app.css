@@ -224,9 +224,13 @@ dialog .small{font-size:13px;margin-top:20px}
 .credit{font-size:12.5px;margin-top:16px}
 #archive{position:sticky;top:20px;padding:20px 12px 12px}
 #archive .lineup{margin:0 10px 13px}
+#archive .search{margin:0 6px 8px;gap:8px;padding:0 10px}
+#find-entry{min-width:0;font-size:16px;padding:9px 0}
 #archive h2{font-weight:670;font-size:22px;letter-spacing:-.05em}
 #entry-count{color:var(--muted);font-size:13px}
-#entry-list{position:relative;max-height:min(725px,75vh);overflow:auto;padding:3px;scrollbar-width:thin;scrollbar-color:#d4dfd1 transparent}
+#entry-list{position:relative;max-height:min(680px,max(200px,100vh - 190px));overflow:auto;padding:3px;scrollbar-width:thin;scrollbar-color:#d4dfd1 transparent}
+#entry-list p{color:var(--muted);grid-column:1/-1;margin:12px;font-size:15px}
+#entry-list small{display:block;margin-top:4px;color:var(--green);font-size:13px}
 #entry-list a{border-radius:11px;display:block;padding:14px 15px;position:relative;line-height:1.32;overflow-wrap:anywhere}
 #entry-list span{font-size:12px;color:var(--muted);font-weight:600}
 #entry-list strong{font-size:16px;font-weight:630;letter-spacing:-.025em;display:block;margin-top:4px}

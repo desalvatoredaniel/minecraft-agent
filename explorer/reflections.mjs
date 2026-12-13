@@ -30,7 +30,8 @@ function note(entry, events) {
   const points = evidence.map(i => events[events.length - 1 - i])
   return [mark, '# Day ' + day + ' · ' + title, '', links, '', source.filter(Boolean).join(' · '), '',
     lead, '', finding, '', '> ' + question, '', '## A question for tomorrow', '', next, '', '## From the record', '',
-    ...(entry.origin ? ['- ' + journal(entry.origin.step) + ' · [[Reflections/' + name(entry.origin.day) + '|Earlier layout on Day ' + entry.origin.day + ']]'] : []),
+    ...(entry.origin ? ['- ' + journal(entry.origin.step) + ' · [[Reflections/' + name(entry.origin.day) + '|Earlier ' +
+      (entry.origin.type === 'study' ? 'test' : 'layout') + ' on Day ' + entry.origin.day + ']]'] : []),
     ...points.map(e => '- ' + journal(e.step) + ' · ' + e.name + ' · ' + e.detail),
     '', events.at(-1).detail, ''].join('\n')
 }
@@ -56,10 +57,14 @@ export function diary(root) {
   const vault = path.join(root, 'Minecraft Field Notes/First Contact')
   const entries = new Map(), pending = new Set()
   const connection = layoutMemory()
+  const recent = []
   let previous
   function closeDay(events, receipt) {
-    const draft = reflect(events, {...receipt, echo: connection(events)}, previous)
+    const draft = reflect(events, {...receipt, echo: connection(events),
+      recent: recent.map(d => d.title), history: recent.flatMap(d => d.studies)}, previous)
     if (!draft || entries.has(draft.day)) return
+    recent.push({title: draft.title, studies: events.filter(e => e.type === 'study')})
+    if (recent.length > 7) recent.shift()
     const file = path.join(cache, name(draft.day) + '.json')
     const id = createHash('sha256').update(JSON.stringify([draft.theme, draft.survived, draft.partial, draft.origin, events])).digest('hex')
     const row = {file, id, events, draft, retrospective: Date.now() - receipt.at > 300000}

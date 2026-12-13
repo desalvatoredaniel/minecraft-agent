@@ -47,6 +47,8 @@ The diary uses the same restricted event projection as the public timeline. Each
 
 Run `npm run reflect` to catch up missing local entries. Repeated checks reuse questions saved against the same evidence. The website publisher can also catch up after an interruption. A day without a recording gets no invented entry. The archive starts with the first usable recording.
 
+Search the archive by day, title or first discovery. The search runs in the reader’s browser. An entry can connect a last attempt before dawn to an earlier goal and recovery. When a story repeats, Pip can revisit a matching experiment from the last seven entries and link both measurements. Comparable results require the same question, type of observation and trial count. Other conditions can differ.
+
 ## Spectator page and YouTube Live
 
 Read the [launch and rollback checklist](docs/launch.md) before enabling an external channel. Use separate terminals for the running player, timeline publisher and encoder.

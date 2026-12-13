@@ -175,6 +175,97 @@ test('verified full-night credit follows the completed day even if the receipt a
   assert.equal(f.read('now').counts.nights, 1)
 })
 
+test('a last attempt before dawn connects a completed goal to a later death without awarding a night', () => {
+  const timeline = newTimeline()
+  const attempt = (step, tick, properties) => timeline.append(step, {kind: 'walk', day: 12, tick, step, ...properties})
+  attempt(1, 10, {})
+  attempt(100, 14000, {goal: {id: 'endure/night', stage: 'endure', target: 38, start: 63, success: true}})
+  attempt(101, 23948, {recovered: 6})
+  attempt(102, 23968, {})
+  attempt(103, 23988, {result: 'death', interrupted: true})
+  attempt(104, 20, {day: 13})
+  const events = timeline.days.get(12)
+  const e = reflect(events)
+  assert.equal(e.title, 'One minute to dawn')
+  assert.equal(e.survived, false)
+  assert.match(e.lead, /38 steps at night.*step 100.*5:59 AM.*started step 103.*first death/)
+  assert.match(e.finding, /step 101.*six actions.*two steps/)
+  assert.match(e.next, /next six\?$/)
+  assert.deepEqual(e.evidence.map(i => events.at(-1 - i).step), [100, 101, 103])
+  assert.notEqual(reflect(events, {gap: true}).title, e.title)
+  assert.notEqual(reflect(events, {survived: 12}).title, e.title)
+  events.at(-1).step++
+  assert.notEqual(reflect(events).title, e.title)
+})
+
+test('the recorded clock and same-life recovery determine the wording at the end of a night', () => {
+  const start = {type: 'sunrise', step: 1, tick: 20, day: 2}
+  const loss = {type: 'health', name: 'Pip died', step: 55, tick: 23200, day: 2}
+  const events = [start, {type: 'recover', step: 2, detail: 'Pip completed 3 stable actions without another hit.'},
+    loss, {...loss, type: 'review', name: 'Day 2 in review'}]
+  const entry = reflect(events)
+  assert.equal(entry.title, '48 minutes to dawn')
+  assert.match(entry.lead, /5:12 AM/)
+  assert.doesNotMatch(entry.lead + entry.finding, /goal|without another hit/)
+  assert.deepEqual(entry.evidence, [1])
+})
+
+test('an earlier test is cited only for the same question, measure and sample size', () => {
+  const start = {type: 'sunrise', day: 6, tick: 100, step: 30}
+  const prior = {type: 'study', topic: 'Interaction', day: 5, step: 7,
+    name: 'Can I use seed?', detail: '2 of 2 trials had a measurable effect.'}
+  const again = {...prior, day: 6, step: 31, detail: '0 of 2 trials had a measurable effect.'}
+  const end = {type: 'review', name: 'Day 6 in review', day: 6, step: 33, tick: 23990}
+  const entry = reflect([start, again, end], {history: [prior]})
+  assert.equal(entry.theme, 'uncertainty')
+  assert.deepEqual(entry.origin, {day: 5, step: 7, type: 'study'})
+  assert.deepEqual(entry.evidence, [1])
+  assert.match(entry.lead, /Can I use seed.*Day 5, at step 7.*2 of 2/)
+  assert.match(entry.finding, /step 31.*0 of 2/)
+  for (const diff of [{topic: 'Surface test'}, {name: 'Can I use water?'}, {detail: '1 of 3 trials had a measurable effect.'},
+    {detail: again.detail}, {step: 31}]) {
+    assert.notEqual(reflect([start, again, end], {history: [{...prior, ...diff}]}).theme, 'uncertainty')
+  }
+  const sameDay = reflect([start, again, {...prior, day: 6, step: 32}, end])
+  assert.equal(sameDay.origin, undefined)
+  assert.deepEqual(sameDay.evidence, [2, 1])
+  assert.doesNotMatch(sameDay.lead, /Day 5/)
+  assert.notEqual(reflect([start, again, {...prior, topic: 'Repeat test'}, end]).theme, 'uncertainty')
+})
+
+test('movement comparisons require a reversal, with the same two controls on equal trial counts', () => {
+  const prior = {type: 'study', name: 'Can I go farther?', topic: 'Movement test', day: 1, step: 8,
+    detail: 'Walk — 1 blocks on average over 2 tries. Jump — 2 blocks on average over 2 tries.'}
+  const next = {...prior, day: 2, step: 30, detail: 'Jump — 0.9 blocks on average over 2 tries. Walk — 1.5 blocks on average over 2 tries.'}
+  const read = row => reflect([{type: 'sunrise', day: 2, tick: 50, step: 28}, row,
+    {type: 'review', day: 2, tick: 23998, step: 40}], {history: [prior]})
+  assert.match(read(next).lead, /farther by jumping.*1 block walking/)
+  assert.match(read(next).finding, /farther by walking/)
+  for (const replacement of ['Jump — 1.5', 'Jump — 2.0', 'Swim — 0.9']) {
+    assert.notEqual(read({...next, detail: next.detail.replace('Jump — 0.9', replacement)}).theme, 'uncertainty')
+  }
+  assert.notEqual(read({...next, detail: next.detail.replace('2 tries', '3 tries')}).theme, 'uncertainty')
+})
+
+test('the diary compares completed days from the public projection and preserves both citations on restart', async t => {
+  const f = fixture(t)
+  f.append({...close, conclusion: {...close.conclusion, findings: '2 of 2 trials had a measurable effect.'}})
+  f.append({...close, day: 7, step: 102, tick: 200})
+  f.append({day: 7, step: 103, tick: 23998, kind: 'turn'})
+  f.append({day: 8, step: 104, tick: 20, kind: 'turn'})
+  for (let pass = 1; pass <= 2; pass++) {
+    const reader = historyReader(f.root)
+    await reader.reflect(signal, async () => undefined)
+    const files = exportFeed(reader, f.out)
+    if (pass === 2) assert.deepEqual(files, [])
+    const entry = f.read('day-7')[0].entry
+    assert.equal(entry.theme, 'uncertainty')
+    assert.equal(entry.origin.step, 101)
+    assert.ok(f.read('day-6').some(event => event.type === 'study' && event.step === entry.origin.step))
+    assert.match(fs.readFileSync(path.join(f.book, 'Reflections/Day 00007.md'), 'utf8'), /Step 101.*Earlier test on Day 6/)
+  }
+})
+
 test('legacy double questions are shortened only if both halves are safe', () => {
   const timeline = newTimeline()
   timeline.append(10, {...close, study: {...close.study, question: 'Can I try this? Will it change?'}})

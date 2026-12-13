@@ -2,11 +2,37 @@
 // of play. Nothing here feeds the action network, goal picker or researcher.
 const number = n => n.toLocaleString('en-US')
 const times = n => n === 1 ? 'once' : n === 2 ? 'twice' : number(n) + ' times'
+const ordinal = n => ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'][n - 1]
 const step = event => 'step ' + number(event.step)
 const label = event => event.label.replaceAll('_', ' ')
 const pick = (options, salt) => options[salt % options.length]
 const quoted = event => '“' + event.name + '”'
 const contrary = 'Contradicted prediction'
+
+// The recorded tick belongs to the start of an attempt. A final death can
+// fall between clock updates, so do not claim the exact time of death.
+function beforeDawn(losses, goals, recoveries, review) {
+  const last = losses.at(-1)
+  if (!last || last.step !== review.step || last.tick < 23000 || last.tick >= 24000) return
+  const minute = Math.floor(last.tick * 60 / 1000) - 1380
+  const title = minute === 59 ? 'One minute to dawn' : (60 - minute) + ' minutes to dawn'
+  const time = '5:' + String(minute).padStart(2, '0') + ' AM'
+  const goal = goals.findLast(g => g.step < last.step && g.tick >= 13000 && /^Can I stay alive for \d+ steps at night\?$/.test(g.name))
+  const recovery = recoveries.findLast(r => r.step < last.step && r.step + 12 >= last.step && r.step > (losses.at(-2)?.step ?? 0))
+  const lead = (goal ? 'I asked myself, ' + quoted(goal) + ' I reached that goal at ' + step(goal) + '. ' : '') +
+    'My clock read ' + time + ' when I started ' + step(last) + '. ' +
+    (ordinal(losses.length) ? 'That attempt ended in my ' + ordinal(losses.length) + ' death of the day.' :
+      'It was the last of my ' + number(losses.length) + ' deaths today.')
+  const streak = /^Pip completed (3|6) stable actions/.exec(recovery?.detail)
+  if (!streak) return {title, lead, goal, next: 'What could I try differently in the last hour before dawn?'}
+  const steps = streak[1] === '3' ? 'three' : 'six'
+  const gap = last.step - recovery.step
+  const finding = 'At ' + step(recovery) + ' I’d gone ' + steps + ' actions without another hit. ' +
+    (gap === 1 ? 'I had just one step left.' : 'I had only ' + (gap === 2 ? 'two' : gap) + ' steps left.') +
+    ' I keep thinking about how safe those ' + steps + ' actions looked in my notes.'
+  return {title, lead, finding, goal, recovery,
+    next: 'When I go ' + steps + ' actions without another hit, how often do I get through the next ' + steps + '?'}
+}
 
 // Compare the occupied cells, keeping their relative positions. Only an
 // observed output in both grids can support a claim that a pattern carried over.
@@ -26,6 +52,57 @@ export function layoutMemory() {
     }
     return echo
   }
+}
+
+// Match a question and the kind and size of measurement. An identical
+// question does not imply that the terrain or other conditions were identical.
+function measurement(event) {
+  if (event.topic === 'Pickup test') {
+    if (event.detail === 'I collected the matching item.') return {result: true, text: 'I picked it up'}
+    if (event.detail === 'I saw no matching pickup.') return {result: false, text: 'I didn’t see a matching pickup'}
+    return
+  }
+  if (event.topic === 'Movement test') {
+    const averages = [...event.detail.matchAll(/(Walk|Jump|Swim) — (\d+(?:\.\d+)?) blocks on average over (\d+) (?:try|tries)\./g)]
+    if (averages.length !== 2) return
+    const [[, first, a, trials], [, second, b, others]] = averages
+    if (trials !== others || Number(trials) < 2 || first === second || +a === +b) return
+    const action = name => ({Walk: 'walking', Jump: 'jumping', Swim: 'swimming'})[name]
+    const distance = blocks => blocks + (Number(blocks) === 1 ? ' block' : ' blocks')
+    const winner = +a > +b ? first : second
+    return {size: [first, second].sort().join('/') + '/' + trials, result: winner,
+      text: 'I went farther by ' + action(winner) + ' (' + distance(a) + ' ' + action(first) + ' and ' + distance(b) +
+        ' ' + action(second) + ' on average over ' + trials + ' tries each)'}
+  }
+  const match = /^(?:The target changed on |I saw a placement on )?(\d+) of (\d+) /.exec(event.detail)
+  if (!match || +match[2] < 2 || +match[1] > +match[2]) return
+  const subject = {'Interaction': 'I saw a change', 'Surface test': 'the surface changed',
+    'Placement test': 'I saw a placement', 'Exploration': 'I saw a new area or label', 'Crafting test': 'I got an item'}[event.topic]
+  if (!subject) return
+  const [, hits, total] = match
+  return {size: total, result: +hits > 0, text: subject + ' on ' + hits + ' of ' + total + ' tries'}
+}
+
+function differentResults(history, studies) {
+  const last = new Map()
+  let best
+  // Prefer a concrete interaction to a distance comparison. A repeat test
+  // can refer to different underlying actions so its wording is insufficient.
+  for (const event of [...history, ...studies]) {
+    const measured = measurement(event)
+    if (!measured) continue
+    const key = JSON.stringify([event.name, event.topic, measured.size])
+    const earlier = last.get(key)
+    last.set(key, {event, ...measured})
+    if (!earlier || measured.result === earlier.result || event.day !== studies[0]?.day || event.step <= earlier.event.step) continue
+    const score = (event.topic === 'Movement test' ? 0 : 2) + Number(event.day !== earlier.event.day)
+    if (best && best.score > score) continue
+    const then = event.day === earlier.event.day ? 'At ' : 'On Day ' + earlier.event.day + ', at '
+    const lead = 'I came back to a question. ' + quoted(event) + ' ' + then + step(earlier.event) + ', ' + earlier.text + '.'
+    const finding = 'At ' + step(event) + ', ' + measured.text + '. I asked the same question both times. I still need to find out what else changed.'
+    best = {earlier: earlier.event, event, lead, finding, score}
+  }
+  return best
 }
 
 function experiment(studies, salt, subject, lastTopic) {
@@ -77,7 +154,11 @@ export function reflect(events, receipt = {}, previous = undefined) {
   const made = crafts.filter(e => e.label)
   const choices = []
   function offer(score, theme, title, lead, question, next, ...sources) {
-    choices.push({score: score - (previous?.theme === theme ? 4 : 0), theme, title, lead, question, next, sources})
+    const recent = receipt.recent?.includes(title)
+    const choice = {score: score - (recent ? 7 : previous?.theme === theme ? 4 : 0),
+      theme, title, lead, question, next, sources, finding: undefined, origin: undefined}
+    choices.push(choice)
+    return choice
   }
   if (grid) {
     const goal = earned.find(e => e.step === grid.step)
@@ -105,6 +186,10 @@ export function reflect(events, receipt = {}, previous = undefined) {
       'Which of the things I did after dark will still help on another night?', night ?? review)
   }
   if (losses.length) {
+    const ending = !survived && !partial && beforeDawn(losses, earned, changes, review)
+    if (ending) offer(17, 'continuity', ending.title, ending.lead,
+      'If I keep my memories when I start again, where does one life end and the next begin?',
+      ending.next, ending.goal, ending.recovery, losses.at(-1)).finding = ending.finding
     const again = changes.find(e => e.step > losses.at(-1).step)
     const closing = again ? ' By ' + step(again) + ' I had a run of steady actions again.' :
       (review.step > losses.at(-1).step ? ' My notes keep going past the last time I died.' : '')
@@ -169,6 +254,24 @@ export function reflect(events, receipt = {}, previous = undefined) {
       'If my guesses keep turning out wrong, how will I know when I’m getting wiser?',
       'Which of my surprising results can I get a second time?')
   }
+  // When the same story keeps winning, look for a specific test on which
+  // Pip has two answers. Both readings remain accessible to the reader.
+  if (studies.length && choices.every(c => c.score < 8)) {
+    const pair = differentResults(receipt.history ?? [], studies)
+    if (pair) {
+      const {earlier, event} = pair
+      const otherDay = earlier.day !== day
+      const title = {'Movement test': 'Which way took me farther?', 'Pickup test': 'Did I pick it up?',
+        'Exploration': 'Looking twice', 'Surface test': 'A surface that surprised me',
+        'Placement test': 'What stayed in place?', 'Crafting test': 'A different result from the grid',
+        'Interaction': 'One question, two answers'}[event.topic]
+      const choice = offer(12, 'uncertainty', title, pair.lead,
+        'How can I trust a memory when another one points the other way?',
+        'If I try again in one place, will I still get two different answers?', otherDay ? undefined : earlier, event)
+      choice.finding = pair.finding
+      if (otherDay) choice.origin = {day: earlier.day, step: earlier.step, type: 'study'}
+    }
+  }
   const first = events.find(e => ['explore', 'pickup', 'health', 'monster'].includes(e.type))
   offer(1, 'memory', partial ? 'A piece of a day' : 'Between discoveries',
     partial ? 'I only have part of this day to look back on. My record opens at ' + step(events[0]) + ' and closes at ' + step(review) + '.' :
@@ -179,8 +282,8 @@ export function reflect(events, receipt = {}, previous = undefined) {
   const {theme, title, lead, question, next, sources} = selected
   const object = sources.find(e => e?.label)
   const subject = grid ? /^What happens if I use (.+)\?$/.exec(sources[0]?.name)?.[1] : object && label(object)
-  const check = studies.length ? experiment(studies, salt, subject, previous?.topic) : null
-  let finding = check ? check.finding : ''
+  const check = !selected.finding && studies.length ? experiment(studies, salt, subject, previous?.topic) : null
+  let finding = selected.finding || check?.finding
   if (!finding) {
     const hurt = events.find(e => e.type === 'health' && e.name.startsWith('Took '))
     const collected = byType('pickup').at(-1)
@@ -191,9 +294,9 @@ export function reflect(events, receipt = {}, previous = undefined) {
       finding = 'I collected ' + label(collected) + ' at ' + step(collected) + '. I’d like to find out what I can do with it.'
       sources.push(collected)
     } else finding = 'I don’t have a completed experiment here to check my guesses against yet.'
-  } else sources.push(check.result)
+  } else if (check) sources.push(check.result)
   const evidence = [...new Set(sources.filter(Boolean))].sort((a, b) => a.step - b.step)
     .map(source => events.length - 1 - events.indexOf(source))
-  const origin = theme === 'transfer' ? {day: receipt.echo.earlier.day, step: receipt.echo.earlier.step} : undefined
+  const origin = theme === 'transfer' ? {day: receipt.echo.earlier.day, step: receipt.echo.earlier.step} : selected.origin
   return {day, theme, title, lead, finding, question, next, counts, survived, partial, evidence, topic: check?.result.topic, origin}
 }

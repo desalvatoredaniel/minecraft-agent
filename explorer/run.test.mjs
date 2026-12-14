@@ -42,6 +42,26 @@ function fixture(t) {
   return {root, read, write, control, options, view, actions, join, counts: () => [connections, closed]}
 }
 
+test('only sounds heard during the action count toward the journal receipt', async t => {
+  const {options, join, read} = fixture(t)
+  let count = 3, n = 0
+  const connection = join()
+  await explore({...options, limit: 2, join: () => ({
+    ...connection,
+    takeDeferred() { const previous = count; count = 0; return previous },
+    async act(action) {
+      if (!n++) count += 2
+      return connection.act(action)
+    },
+    async settle() { count += 5 }
+  })})
+  const [first, next] = options.vault.load().recent
+  assert.equal(first.deferredSounds, 2)
+  assert.equal(next.deferredSounds, undefined)
+  assert.match(read('Thinking'), /kept going through 2 familiar sounds/)
+  assert.doesNotMatch(read('Thinking'), /through [357] familiar sounds/)
+})
+
 test('only explicit settings have meaning and a missing or ambiguous mode pauses', () => {
   const good = '---\r\nmode: run\r\nfocus: craft\r\n---\r\nmode: stop'
   assert.deepEqual(readIntention(good), {mode: 'run', focus: 'craft'})

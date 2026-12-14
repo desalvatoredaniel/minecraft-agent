@@ -56,14 +56,19 @@ export function attention(contact, hurt = false) {
 // Remember an observed point for six seconds. Never read the current position
 // of an unseen creature, even when the game client still knows its location.
 export function trackCreatures(bot, wake = (cause = '') => void cause, now = Date.now) {
-  const sounds = hearing()
+  // Match the audible signal by equality only. Each gets its own local
+  // observations. No label or index leaves this connection.
+  const signals = new Map()
+  function warn(time, air = false) {
+    for (const memory of signals.values()) memory.warning(time, air)
+  }
   let seen, noise, sample, lastScan = -Infinity, lastSight = -Infinity, lastSound = -Infinity, deferred = 0
   const audible = Object.entries(bot.registry?.entitiesByName ?? {})
     .filter(([, entity]) => entity?.category === 'Hostile mobs').map(([name]) => 'entity_' + name + '_')
   function observe(list, time) {
     const first = list[0]
     if (!first) return
-    sounds.warning(time)
+    warn(time)
     const same = seen?.id === first.id && seen.name === first.name && time - seen.at < 1200
     if (!same || !sample || time - sample.at >= 600) sample = same ? seen : {...first, at: time}
     const diff = first.distance - sample.distance
@@ -88,7 +93,7 @@ export function trackCreatures(bot, wake = (cause = '') => void cause, now = Dat
     if (![position?.x, position?.y, position?.z, eyeHeight, yaw].every(Number.isFinite)) return
     const list = visibleCreatures(bot, position.offset(0, eyeHeight, 0))
     if (list.length) observe(list, time)
-    else sounds.scan(time, position)
+    else for (const memory of signals.values()) memory.scan(time, position)
   }
   function hear(name, point, volume) {
     const time = now()
@@ -101,10 +106,14 @@ export function trackCreatures(bot, wake = (cause = '') => void cause, now = Dat
     const delta = point.minus(bot.entity.position)
     if (![delta.x, delta.y, delta.z].every(Number.isFinite) || delta.norm() > Math.min(sightRange, 16 * Math.max(1, volume))) return
     const direction = Math.round(bearing(delta.x, delta.z) / 45) * 45
+    const sounds = signals.get(key) ?? hearing()
+    signals.delete(key)
+    signals.set(key, sounds)
+    if (signals.size > 16) signals.delete(signals.keys().next().value)
     const evidence = sounds.hear(time, bot.entity.position, direction)
     const background = familiar({source: 'heard', ...evidence})
     // A quiet repeat must not displace a fresh, unfamiliar cue.
-    if (!background || !noise || noise.background || time - noise.at >= 2000) noise = {direction, at: time, background}
+    if (!background || !noise || noise.background || time - noise.at >= 2000) noise = {direction, at: time, background, sounds}
     if (Math.abs(signed(direction - bot.entity.yaw / rad)) <= 30) return
     if (background) deferred++
     else if (time - lastSound > 1500) {
@@ -115,7 +124,7 @@ export function trackCreatures(bot, wake = (cause = '') => void cause, now = Dat
   bot.on('physicsTick', scan)
   bot.on('soundEffectHeard', hear)
   return {
-    warning(cause) { sounds.warning(now(), cause === 'low air') },
+    warning(cause) { warn(now(), cause === 'low air') },
     takeDeferred() {
       const count = deferred
       deferred = 0
@@ -126,7 +135,7 @@ export function trackCreatures(bot, wake = (cause = '') => void cause, now = Dat
       if (list.length) return observe(list, time)
       if (noise && time - noise.at < 2000 && (!seen || noise.at > seen.at)) {
         return {source: 'heard', offset: signed(noise.direction - yaw), age: Math.floor((time - noise.at) / 1000),
-          ...sounds.evidence(time, bot.entity.position, noise.direction)}
+          ...noise.sounds.evidence(time, bot.entity.position, noise.direction)}
       }
       if (!seen || time - seen.at >= 6000) return
       const [x, , z] = seen.pos
@@ -135,6 +144,7 @@ export function trackCreatures(bot, wake = (cause = '') => void cause, now = Dat
     },
     close() {
       seen = noise = sample = undefined
+      signals.clear()
       bot.off('physicsTick', scan)
       bot.off('soundEffectHeard', hear)
     }

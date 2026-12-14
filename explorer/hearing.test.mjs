@@ -140,6 +140,20 @@ test('a learned cue stays audible, leaves the full action set available and is r
   close()
 })
 
+test('a new signal from the same direction has no borrowed checks or identity', () => {
+  const {bot, vitals, radar, noise, repeat, close} = session()
+  repeat()
+  bot.emit('soundEffectHeard', 'minecraft:minecraft:entity_shadow_step', new Vec3(0, 0, 5), 1)
+  assert.ok(familiar(radar.read()), 'normalized forms of the same sound agree')
+  bot.targetDigBlock = {}
+  bot.emit('soundEffectHeard', 'entity.shadow.ambient', new Vec3(0, 0, 5), 1)
+  assert.equal(vitals.read(true).digStop, 'sound')
+  noise()
+  assert.deepEqual(radar.read(), {source: 'heard', offset: -180, age: 0})
+  assert.ok(attention(radar.read()))
+  close()
+})
+
 test('injury, low air and direct sight still interrupt immediately after a familiar sound', () => {
   for (const cause of ['injury', 'low air', 'sight']) {
     const {bot, radar, vitals, noise, repeat, sight, stopped, close} = session()

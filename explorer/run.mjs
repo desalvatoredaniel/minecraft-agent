@@ -61,12 +61,11 @@ function connect(port, watch) {
       // Stamp journal entries with the world's clock, separately from the
       // inputs to the neural network.
       return {...view, contact: perception.read(view.creatures), ...vitals.read(consume), ...adventure.read(consume),
-        ...(consume ? {deferredSounds: perception.takeDeferred()} : {}),
         day: bot.time.day == null ? undefined : bot.time.day + 1, tick: bot.time.timeOfDay}
     },
+    takeDeferred: () => perception.takeDeferred(),
     act: action => bounded(() => {
       vitals.read(true)
-      perception.takeDeferred()
       return perform(bot, action, vitals.interrupted)
     }, 16000),
     settle: ms => bounded(async () => vitals.rest(ms), 1500),
@@ -189,11 +188,16 @@ export async function explore({vault, join, signal, watch = null, research = nul
         if (researching && !choice.study && !choice.goal && !choice.decision.safety && !choice.decision.encounter) choice.decision.researching = true
         show('Exploring · ' + (choice.decision.safety ? 'recovering' : focus), before, choice)
         deciding = false
+        connection.takeDeferred?.()
         const started = performance.now()
         result = await connection.act(choice.action)
         choice.elapsedMs = Math.round(performance.now() - started)
+        // During the post-action rest, a noise can still wake Pip but
+        // cannot have interrupted a control that already finished.
+        const deferred = connection.takeDeferred?.()
         await connection.settle?.(choice.decision.safety || choice.decision.encounter ? 0 : 500)
         after = connection.observe(true)
+        if (deferred) after.deferredSounds = deferred
       } catch (error) {
         const final = connection?.vitals?.()
         connection?.close()

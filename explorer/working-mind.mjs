@@ -1,6 +1,7 @@
 // One-way projection of the checkpoint. These pages are for people.
 // No model completions, personal notes or raw event text are interpreted here.
 import { measured, quantity, readable, stepLink } from './day-memory.mjs'
+import { footprint } from './footprint.mjs'
 
 const motivations = {
   curiosity: 'Seeing something unfamiliar',
@@ -159,13 +160,25 @@ function sunrises(p, valid) {
   return page('Sunrises', lines)
 }
 
+function recentRange(summary, valid) {
+  if (!summary) return []
+  const {from, through, attempts, moved, expanded, plateau} = summary
+  if (!valid(from) || !valid(through) || !positive(attempts) || attempts > through - from + 1 ||
+      !count(moved) || moved > attempts || !count(expanded) || expanded > attempts || typeof plateau !== 'boolean') return []
+  const span = from === through ? stepLink(from) : stepLink(from) + ' through ' + stepLink(through)
+  return ['', '## Places I reached', '', span, '',
+    'I moved at least 0.6 blocks on ' + moved + ' of ' + quantity(attempts, 'settled travel attempt') + '. ' +
+    'I reached ' + quantity(expanded, 'spot') + ' at least 1.5 blocks from all the earlier positions in my comparison.',
+    ...(plateau ? ['', 'My range has leveled off. I can move between familiar spots without reaching farther.'] : [])]
+}
+
 export function workingPages(memory, skills = []) {
   const p = memory.purpose ?? {}
   const valid = step => positive(step) && step <= memory.steps && step >= (memory.model?.start ?? 1)
   const cite = steps => [...new Set(rows(steps).filter(valid))].slice(-8).map(stepLink).join(' · ')
   const evidence = rows(p.evidence).filter(r => valid(r?.step) && validKey(r.key) &&
     !r.interrupted && !r.unmeasured && typeof r.effect === 'boolean').slice(-48)
-  const lines = ['# Pip’s mind', '', navigation, '', '[[Thinking]] · [[Learning]] · [[Short-term memory]] · [[Long-term memory]]', '',
+  const lines = ['# Pip’s mind', '', navigation, '', '[[Mind/Map|Map]] · [[Thinking]] · [[Learning]] · [[Short-term memory]] · [[Long-term memory]]', '',
     '## What I am working on', '', question(p.active?.question) ?? question(memory.goals?.active?.question) ??
     'I am between projects.', '', '## What my choices say about me', '']
   if (evidence.length) {
@@ -181,6 +194,7 @@ export function workingPages(memory, skills = []) {
     for (const r of newest(evidence, 4)) lines.push('- ' + stepLink(r.step) + ' · ' + readable(r.key) +
       (r.effect ? ' · measured effect' : ' · no measured effect') + (r.harm ? ' · harm observed' : ''))
   } else lines.push('I need fresh observations before I can describe a pattern.')
+  lines.push(...recentRange(memory.reach?.summary, valid))
   lines.push('', '## What motivates me', '', 'These scores change with my experience. Each has its own scale from 0 to 100.', '')
   const ranked = drives.filter(d => Number.isFinite(p.drives?.[d]) && p.drives[d] >= 0 && p.drives[d] <= 1)
     .sort((a, b) => p.drives[b] - p.drives[a])
@@ -188,6 +202,7 @@ export function workingPages(memory, skills = []) {
   if (!ranked.length) lines.push('No scores yet.')
   return {
     'Mind.md': [...lines, ''].join('\n'),
+    ...(memory.reach ? {'Mind/Map.md': footprint(memory)} : {}),
     'Mind/Ambitions.md': ambitions(p, memory.goals?.active, valid, cite),
     'Mind/Beliefs.md': beliefs(memory, valid),
     'Mind/Open questions.md': questions(p, valid, cite),

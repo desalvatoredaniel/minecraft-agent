@@ -2,6 +2,7 @@
 // and thresholds for an individual project come from Pip's own attempts.
 import { context } from './inquiry.mjs'
 import { verifiedComparison } from './hypotheses.mjs'
+import { recordReach } from './reach.mjs'
 
 const scene = v => context(v) + (v.pitch === 90 ? '/up' : v.pitch === -90 ? '/down' : '/level')
 const round = n => +n.toFixed(3)
@@ -53,7 +54,7 @@ function drives(s) {
 
 // These are testable intentions, never instructions for reaching a result.
 // No known route or currently visible resource is required to start a search.
-function propose(s, view, step) {
+function propose(s, view, step, range) {
   const rows = s.evidence.slice(-48)
   const options = []
   function offer(drive, question, why, evidence, target, extra = {}) {
@@ -69,7 +70,11 @@ function propose(s, view, step) {
     'I saw something new on ' + found + ' of my last ' + rows.length + ' measured attempts.',
     stepList([rows[0], rows.at(-1)]), 1)
   const still = rows.filter(r => !r.movement)
-  if (still.length) offer('autonomy', 'Can I reach three separate places from here?',
+  if (range?.plateau && !s.history.some(g => g.range && step - g.end < 96)) {
+    offer('autonomy', 'Can I reach beyond the places I keep revisiting?',
+      'I moved on ' + range.moved + ' of ' + range.attempts + ' travel attempts without extending my range.',
+      [range.from, range.through], 1, {range: true, tries: 0})
+  } else if (!range && still.length) offer('autonomy', 'Can I reach three separate places from here?',
     'I stayed near my starting point on ' + still.length + ' of ' + rows.length + ' attempts.',
     stepList(still.slice(-3)), 3, {points: [view.pos.slice()]})
   const set = practice(rows).find(group => !s.history.slice(-3).some(g => g.key === group[0].key))
@@ -83,7 +88,7 @@ function propose(s, view, step) {
   const h = s.hypothesis
   if (h) offer('understanding', h.question, 'I have a difference to check against fresh observations.',
     h.evidence, 2 * perSide, {comparison: h.start, progress: h.trials.length})
-  return options.sort((a, b) => b.priority - a.priority ||
+  return options.sort((a, b) => b.priority - a.priority || Number(!!b.goal.range) - Number(!!a.goal.range) ||
     Number(b.goal.drive === 'understanding') - Number(a.goal.drive === 'understanding'))[0]?.goal
 }
 
@@ -104,11 +109,15 @@ export function ambition(memory, view, focus, paused, legacy) {
   reflect(s, view)
   if (legacy || focus !== 'balanced') return
   if (!s.active && !paused && s.evidence.length >= support && memory.steps >= (s.restUntil ?? 0)) {
-    s.active = propose(s, view, memory.steps + 1)
+    if (memory.reach?.summary?.plateau) s.drives.autonomy = 1
+    s.active = propose(s, view, memory.steps + 1, memory.reach?.summary)
   }
   const g = s.active
   if (!g) return
+  const trial = memory.reach?.pending
   const note = paused ? 'I paused this question to respond to my surroundings' :
+    g.range && trial ? 'Since step ' + trial.start + ', I have checked ' + trial.attempts + ' of 6 travel attempts' :
+    g.range ? 'I can try a different action and check where I reach over six travel attempts' :
     g.drive === 'understanding' ? 'I need new observations from both actions in similar conditions' :
     g.drive === 'competence' ? 'I am watching for another chance to try the same action' :
     g.drive === 'curiosity' ? 'I am looking for something I have not observed here' :
@@ -161,14 +170,14 @@ function testComparison(s, obs, step) {
 export function intentionInputs(plan) {
   const goal = plan?.goal
   if (!goal) return []
-  const labels = ['aim=' + (goal.drive ?? goal.type), 'stage=' + plan.kind]
+  const labels = ['aim=' + (goal.range ? 'range' : goal.drive ?? goal.type), 'stage=' + plan.kind]
   if (goal.target) labels.push('progress=' + Math.floor(3 * goal.progress / goal.target))
   return labels
 }
 
 export function relevance(memory, view, goal, option) {
   const h = memory.purpose?.hypothesis
-  if (goal.drive === 'survival') return
+  if (goal.range || goal.drive === 'survival') return
   if (goal.drive === 'competence') return goal.key === option.key ? 'practice' : undefined
   if (!h || h.metric === 'harm' || h.scene !== scene(view) || ![h.a, h.b].includes(option.key)) return
   const n = h.trials.filter(t => t.key === option.key).length
@@ -176,7 +185,7 @@ export function relevance(memory, view, goal, option) {
 }
 
 export function forecastValue(goal, f) {
-  if (!f) return 0
+  if (!f || goal.range) return 0
   const outcome = {autonomy: 'movement', curiosity: 'discovery', competence: 'effect'}[goal.drive]
   const benefit = outcome ? f[outcome] - .5 : 0
   const risk = Math.max(0, f.harm - .5) * (goal.drive === 'survival' ? 2 : 1)
@@ -186,7 +195,7 @@ export function forecastValue(goal, f) {
   return round(.24 * f.confidence * (benefit - risk) + reuse)
 }
 
-function advance(s, g, obs, row, after, closed) {
+function advance(s, g, obs, row, after, closed, reach) {
   g.decisions++
   const prior = g.progress
   if (g.drive === 'understanding') {
@@ -205,7 +214,10 @@ function advance(s, g, obs, row, after, closed) {
       g.tries++
       if (obs.effect) g.progress++
     }
-    if (g.drive === 'autonomy' && obs.movement && g.points.every(p => distance(p, after.pos) >= 1.5)) {
+    if (g.range) {
+      if (row.rangeTrial) g.tries++
+      if (reach?.expanded) g.progress++
+    } else if (g.drive === 'autonomy' && obs.movement && g.points.every(p => distance(p, after.pos) >= 1.5)) {
       g.points.push(after.pos.slice())
       g.progress++
     }
@@ -219,6 +231,7 @@ export function recordPurpose(memory, before, choice, row, after) {
   if (!Number.isSafeInteger(row.day) || row.day < 1) return
   const s = memory.purpose ??= blank()
   if (row.step <= s.through) return
+  const reach = recordReach(memory, before, choice, row, after)
   reflect(s, before)
   s.through = row.step
   const today = s.today ??= {day: row.day, first: row.step, observations: 0, discoveries: 0, harmed: 0}
@@ -243,6 +256,7 @@ export function recordPurpose(memory, before, choice, row, after) {
   if (injury) s.injuries = [...(s.injuries ?? []).slice(-127), injury]
   const closed = testComparison(s, obs ?? injury, row.step)
   drives(s)
+  if (memory.reach?.summary?.plateau) s.drives.autonomy = 1
   const g = s.active
   if (!g) return
   const selected = g.start === choice.goal?.start
@@ -253,7 +267,7 @@ export function recordPurpose(memory, before, choice, row, after) {
   }
   row.goal = selected ? {...choice.goal} : {id: g.id, start: g.start, question: g.question, pursuit: 'paused',
     stage: 'paused', note: 'Comparison reviewed from observations', target: g.target}
-  const result = advance(s, g, obs, row, after, closed)
+  const result = advance(s, g, obs, row, after, closed, reach)
   row.goal.progress = g.progress
   if (!result) return
   const success = result !== 'Inconclusive'

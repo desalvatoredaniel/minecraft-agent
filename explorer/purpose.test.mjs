@@ -210,3 +210,54 @@ test('a checkpoint reload preserves the learner and carries a project through su
   assert.equal(resumed.purpose.reflections.length, 1)
   assert.equal(resumed.purpose.reflections[0].continued, true)
 })
+
+test('a stalled range becomes an experiment, preserves free choices and requires previously unreached space', () => {
+  const m = newMemory(27)
+  let at = view
+  const point = x => ({...view, pos: [x, 1, .5]})
+  const move = (x, goal = undefined, rangeTest = false) => {
+    const next = point(x), key = 'walk · dry, open view'
+    const row = {step: ++m.steps, day: 1, kind: 'walk', key, effect: true, changes: [], reward: .125,
+      decision: {focus: 'balanced', rangeTest}}
+    recordPurpose(m, at, {key, action: {kind: 'walk'}, goal, decision: row.decision}, row, next)
+    assert.equal(row.reward, .125)
+    at = next
+  }
+  for (let i = 0; i < 96; i++) move(i % 4)
+  assert.equal(m.reach.summary.plateau, true)
+  const first = choose(m, at)
+  assert.equal(first.decision.reserved, true)
+  assert.ok(!first.decision.rangeTest)
+  assert.match(first.goal.question, /beyond/)
+  assert.equal(m.purpose.active.range, true)
+  m.purpose.sinceFree = 0
+  const choice = Array.from({length: 12}, () => choose(m, at)).find(c => c.decision.rangeTest)
+  assert.ok(choice)
+  assert.equal(choice.goal.pursuit, 'pursue')
+  assert.ok(!choose(m, {...at, damage: 1}).decision.rangeTest)
+  assert.ok(!choose(m, at, 'travel').decision.rangeTest)
+  for (let i = 0; i < 6; i++) move(i % 4, choice.goal, i === 0)
+  assert.equal(m.purpose.active.progress, 0)
+  assert.equal(m.reach.trials[0].expanded, false)
+  assert.equal(m.reach.trials[0].attempts, 6)
+  move(2, choice.goal, true)
+  move(3, choice.goal)
+  move(4, choice.goal)
+  assert.equal(m.purpose.active.progress, 0)
+  move(5, choice.goal)
+  assert.equal(m.reach.trials[1].expanded, true)
+  assert.equal(m.purpose.history.at(-1).success, true)
+  assert.equal(m.purpose.active, undefined)
+})
+
+test('range evidence leaves the observed reward and saved training return unchanged for an identical action', () => {
+  const m = initial()
+  const choice = choose(m, view)
+  const prior = structuredClone(m)
+  delete prior.reach
+  const after = {...view, pos: [2.5, 1, .5]}
+  const observed = learn(m, view, choice, 'attempt', after)
+  const baseline = learn(prior, view, choice, 'attempt', after)
+  assert.equal(observed.reward, baseline.reward)
+  assert.deepEqual(m.model, prior.model)
+})

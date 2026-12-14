@@ -20,6 +20,7 @@ import { previousGoals } from './goals.mjs'
 import { proposeHypothesis } from './hypotheses.mjs'
 import { acceptComparison, comparisonEvidence } from './purpose.mjs'
 import { breakWorld } from './foresight.mjs'
+import { breakReach } from './reach.mjs'
 
 function connect(port, watch) {
   const bot = mineflayer.createBot({
@@ -143,7 +144,7 @@ export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoa
       s.nextProposal = from + 48
       busy = true
       const held = s.studies.filter(q => from - q.end < 1200)
-      compare(comparisonEvidence(s), signal, requested < restUntil ? null : undefined, held).then(comparison => {
+      compare(comparisonEvidence(s), signal, requested < restUntil ? null : undefined, held, memory.reach).then(comparison => {
         if (comparison && !signal.aborted) ready = {comparison, from, requested}
         busy = false
       }, () => { busy = false })
@@ -207,6 +208,7 @@ export async function explore({vault, join, signal, watch = null, research = nul
         }
         if (fresh) {
           breakWorld(memory)
+          breakReach(memory)
           if (memory.purpose?.active?.drive === 'survival') memory.purpose.active.progress = 0
           if (memory.purpose) memory.purpose.safe = 0
           fresh = false

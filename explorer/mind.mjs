@@ -11,6 +11,7 @@ import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
 import { spatialInputs, relativeTarget, noteMobility, breakMobility } from './mobility.mjs'
 import { basicKey, bearings, movements, motions, motionKey, movementKey, timingGroups, variants } from './controls.mjs'
 import { forecast, observeWorld } from './foresight.mjs'
+import { rangeOptions } from './reach.mjs'
 import { ambition, forecastValue, intentionInputs, recordPurpose, relevance } from './purpose.mjs'
 
 export { layouts, largeLayouts }
@@ -328,6 +329,8 @@ export function choose(memory, view, focus = 'balanced') {
     }
   }
   const directed = (project || follow) && !alert && !encounter && !free && !testing
+  const rangeTest = directed && project?.goal.range && memory.reach?.summary?.plateau && !memory.reach.pending
+  if (rangeTest) pools = rangeOptions(memory, view, pools)
   const intent = directed ? intentionInputs(plan) : []
   // A live comparison can steer sampling among available options, never
   // manufacture a target, replay a stale click, or override a safety cue.
@@ -384,6 +387,7 @@ export function choose(memory, view, focus = 'balanced') {
     prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
   }
   if (best.priorEdit) decision.priorEdit = best.priorEdit
+  if (rangeTest) decision.rangeTest = true
   if (eligible && free) decision.reserved = true
   if (best.outlook) {
     decision.forecast = best.outlook

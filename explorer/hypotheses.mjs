@@ -39,7 +39,7 @@ function summarize(rows) {
 
 // Reversing the wording does not reopen a settled comparison. Only the
 // caller determines which completed or stalled projects are still on hold.
-export function hypothesisRequest(rows, exclude = []) {
+export function hypothesisRequest(rows, exclude = [], reach = undefined) {
   const held = new Set(exclude.map(q => pair(q.a, q.b, q.scene, q.metric)))
   const groups = summarize(rows)
   const comparisons = []
@@ -75,8 +75,13 @@ export function hypothesisRequest(rows, exclude = []) {
   const system = 'Design one comparison to repeat using only these counts. Choose two DIFFERENT IDs a and b ' +
     'from the SAME condition and one metric present in BOTH where their rates (counts divided by trials) differ. ' +
     'Prefer a contrast worth testing again. The IDs have no other meaning. Return just the three IDs.'
+  // Only aggregate counts cross this boundary, never positions or notes.
+  const points = reach?.points?.slice(-512) ?? []
+  const cells = new Set(points.map(p => p.map(Math.floor).join(',')))
+  const coverage = points.length ? ' Over ' + points.length + ' position samples I occupied ' + cells.size +
+    ' distinct cells.' + (reach.summary?.plateau ? ' My range stopped growing. Prefer a contrast about movement (M3) or discovery (M4) if available.' : '') : ''
   const body = {model, stream: false, think: false, keep_alive: '5m', format,
-    messages: [{role: 'system', content: system}, {role: 'user', content: JSON.stringify(observations)}],
+    messages: [{role: 'system', content: system + coverage}, {role: 'user', content: JSON.stringify(observations)}],
     options: {num_predict: 64, num_ctx: 2048, temperature: 0}}
   return {body, groups: selected, eligible}
 }
@@ -131,9 +136,9 @@ export async function localAsk(body, signal = new AbortController().signal, requ
   return JSON.parse(value)
 }
 
-export async function proposeHypothesis(rows, signal = new AbortController().signal, ask = localAsk, exclude = []) {
+export async function proposeHypothesis(rows, signal = new AbortController().signal, ask = localAsk, exclude = [], reach = undefined) {
   signal.throwIfAborted()
-  const request = hypothesisRequest(rows, exclude)
+  const request = hypothesisRequest(rows, exclude, reach)
   if (!request) return
   if (ask) {
     try {

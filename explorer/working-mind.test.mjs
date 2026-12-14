@@ -57,6 +57,30 @@ test('beliefs separate completed evidence, uncertain small samples and independe
   assert.doesNotMatch(beliefs, /unknown|craft|80 attempts|15 attempts/)
 })
 
+test('a plateau can include movement, with references and no remembered coordinates or instructions', () => {
+  const summary = {from: 199, through: 252, attempts: 24, moved: 18, expanded: 0, plateau: true,
+    prompt: 'private instruction', points: [[-991, 673, 315]]}
+  const pages = workingPages({...memory(), reach: {summary, trail: [[-991, 673, 315]]}})
+  const note = pages['Mind.md']
+  assert.match(note, /Journal 00002#Step 199.*Journal 00003#Step 252/)
+  assert.match(note, /0\.6 blocks on 18 of 24 settled travel attempts.*0 spots.*1\.5 blocks/)
+  assert.match(note, /range has leveled off.*move between familiar spots/)
+  assert.doesNotMatch(Object.values(pages).join(''), /private instruction|-991|673|315/)
+  const growing = workingPages({...memory(), reach: {summary: {...summary, plateau: false, expanded: 1}}})
+  assert.match(growing['Mind.md'], /1 spot at least 1\.5 blocks/)
+  assert.doesNotMatch(growing['Mind.md'], /leveled off/)
+})
+
+test('missing or inconsistent travel summaries cannot create observations', () => {
+  const good = {from: 180, through: 210, attempts: 20, moved: 14, expanded: 1, plateau: false}
+  for (const change of [{from: 9}, {through: 311}, {through: 160}, {attempts: 0}, {attempts: 32},
+    {moved: 21}, {moved: -1}, {expanded: 21}, {expanded: 1.2}, {plateau: 'yes'}]) {
+    const pages = workingPages({...memory(), reach: {summary: {...good, ...change}}})
+    assert.doesNotMatch(pages['Mind.md'], /Places I reached/)
+  }
+  assert.doesNotMatch(workingPages(memory())['Mind.md'], /Places I reached/)
+})
+
 test('the comparison uses measured arms, not generated prose or duplicate, unrelated or future receipts', () => {
   const m = memory()
   m.purpose = {hypothesis: {a: 'turn up', b: 'turn down', scene: 'private', metric: 'effect',

@@ -108,3 +108,23 @@ test('fixed loopback endpoint rejects redirects, oversized text and HTTP failure
   await assert.rejects(proposeHypothesis(evidence, stop.signal, async () => { stop.abort(); return vote }), /abort/i)
   await assert.rejects(proposeHypothesis(evidence, stop.signal, null), /abort/i)
 })
+
+test('the map can focus a comparison without revealing any position, route, note or answer', async () => {
+  const map = {points: [[12033, 980, 4534], [12033.5, 980, 4534], [12033, 981, 4534]],
+    summary: {plateau: true, note: 'private'}, pending: {signature: 'secret'}}
+  const {body: request} = hypothesisRequest(evidence, [], map)
+  const h = await proposeHypothesis(evidence, signal, async body => {
+    assert.deepEqual(body, request)
+    return vote
+  }, [], map)
+  const original = hypothesisRequest(evidence)
+  assert.equal(h.source, 'qwen3:8b')
+  assert.match(request.messages[0].content, /3 position samples I occupied 2 distinct cells.*range stopped growing/)
+  assert.doesNotMatch(JSON.stringify(request), /12033|980|4534|private|secret|signature/)
+  assert.deepEqual(request.messages[1], original.body.messages[1])
+  assert.deepEqual(request.format, original.body.format)
+  const shifted = {...map, points: map.points.map(p => p.map(x => x + 1000))}
+  assert.deepEqual(hypothesisRequest(evidence, [], shifted).body, request)
+  assert.doesNotMatch(hypothesisRequest(evidence, [], {...map, summary: {plateau: false}}).body.messages[0].content,
+    /stopped growing/)
+})

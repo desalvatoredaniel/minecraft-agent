@@ -1,6 +1,6 @@
 import { createScene } from './scene.js'
 import { gameSound } from './audio.js'
-import { liveHud, respawnNotice } from './hud.js'
+import { liveHud, respawnNotice, contactNotice } from './hud.js'
 
 const el = id => document.getElementById(id)
 const clean = text => text.replaceAll('_', ' ')
@@ -215,6 +215,11 @@ function report(next) {
     for (const entry of state.recent) if (!rows.has(entry.step)) list.prepend(historyEntry(entry))
   }
   inventory(state.inventory)
+  const notice = contactNotice(state.contact)
+  for (const id of ['contact', 'castContact']) {
+    el(id).hidden = !notice
+    el(id).textContent = notice || ''
+  }
   const q = current?.study
   const goal = current?.goal
   el('castLabel').textContent = current ? (current.decision?.safety ? 'Recovering' : 'Step ' + current.step) + '   /   ' + actionName(current) :
@@ -224,6 +229,7 @@ function report(next) {
   el('castResult').textContent = goal?.outcome || (goal?.pursuit === 'pursue' && goal.note) ||
     (q ? q.count + ' of ' + q.limit + ' trials   ·   ' + q.test :
     current?.result ? outcome(current.result) : current?.decision?.safety ? 'Experiment paused to recover' :
+      current?.decision?.encounter ? 'Pausing to check my surroundings' :
       current?.decision?.researching ? 'Exploring while I choose a question' :
       current ? 'Exploring freely' : state.conclusion?.findings || '')
   el('finding').hidden = !state.conclusion

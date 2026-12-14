@@ -53,6 +53,26 @@ function words(s) {
     .replaceAll(/\b1 tries/g, '1 try')
 }
 
+// Report what was available at the decision, never the spectator's full
+// entity list. A sound has no identity and memory has no current position.
+function observation(c) {
+  if (!Number.isFinite(c?.offset) || Math.abs(c.offset) > 180) return
+  const where = Math.abs(c.offset) <= 22 ? 'ahead' : Math.abs(c.offset) >= 135 ? 'behind' : c.offset > 0 ? 'on the left' : 'on the right'
+  if (c.source === 'heard' && integer(c.age) && c.age < 2) {
+    return {question: 'What made that sound?', topic: 'Listening', findings: 'Pip heard movement ' + where + '.'}
+  }
+  if (!item(c.name)) return
+  const name = clean(c.name)
+  if (c.source === 'memory' && integer(c.age) && c.age < 6) {
+    return {question: 'Where did the ' + name + ' go?', topic: 'Last seen',
+      findings: 'Pip lost sight of the ' + name + ' ' + (c.age ? c.age + (c.age === 1 ? ' second ago.' : ' seconds ago.') : 'just now.')}
+  }
+  if (c.source !== 'sight' || !(c.distance > 0 && c.distance <= 24) || !Number.isFinite(c.distance)) return
+  const distance = Math.round(c.distance * 10) / 10
+  return {question: 'Can I keep the ' + name + ' in sight?', topic: 'In sight',
+    findings: 'Pip saw a ' + name + ' ' + where + ', ' + distance + (distance === 1 ? ' block away.' : ' blocks away.')}
+}
+
 function publicGoal(badge, step) {
   if (!integer(badge?.start) || !badge.start || badge.start > step || typeof badge.id !== 'string') return null
   const [type, label, other, more] = badge.id.split('/')
@@ -72,6 +92,7 @@ function publicGoal(badge, step) {
 
 export function newTimeline(onDawn = undefined) {
   const days = new Map(), seen = new Map(), crafts = new Set(), collected = new Set()
+  const sightings = new Map()
   let last = null, trials = 0, regions = 0, thought = null, lastResult = null, airAlarm = false, kills = 0, nights = 0
   let goal = null
   function append(t, row) {
@@ -94,13 +115,21 @@ export function newTimeline(onDawn = undefined) {
           (surprises ? ' ' + surprises + (surprises === 1 ? ' result' : ' results') + ' went against Pip’s prediction.' : '') + practice})
       onDawn?.(previous, {at: t, gap: day !== last.day + 1, survived: row.survived === last.day ? last.day : null})
     }
-    if (fresh) { days.set(day, []); collected.clear() }
+    if (fresh) { days.set(day, []); collected.clear(); sightings.clear() }
     const list = days.get(day)
     const add = (type, name, detail, extra = {}) => list.push({day, tick, step, type, name, detail, ...extra})
     if (fresh) add('sunrise', 'Day ' + day + ' begins', tick > 400 ? 'The first recorded moment of this day.' : 'A new day of exploration begins.')
     last = {day, tick, step, at: t, action: activity[row.kind]}
     thought = null
     goal = publicGoal(row.goal, step)
+    const contact = row.decision?.contact
+    const notice = observation(contact)
+    if (notice?.topic === 'In sight') {
+      if (step - (sightings.get(contact.name) ?? -Infinity) > 12) {
+        add('monster', 'Spotted ' + clean(contact.name), notice.findings, {topic: notice.topic})
+      }
+      sightings.set(contact.name, step)
+    }
     if (goal?.start === step) add('goal', goal.question, 'Pip chose a goal based on earlier observations.', {topic: 'New goal'})
     if (goal && typeof row.goal.success === 'boolean') {
       const topic = row.goal.success ? 'Goal reached' : 'Goal set aside'
@@ -109,6 +138,7 @@ export function newTimeline(onDawn = undefined) {
       goal = null
     }
     if (row.interrupted) {
+      sightings.clear()
       if (row.result === 'death') {
         add('health', 'Pip died', 'The attempt ended. Pip had to rejoin the world.')
         last.action = 'Rejoining'
@@ -168,7 +198,9 @@ export function newTimeline(onDawn = undefined) {
       }
     }
     const q = row.study, sentence = question(q)
-    if (row.decision?.safety && !row.recovered) {
+    if (notice && row.decision?.encounter && !(integer(row.air) && row.air <= 12)) {
+      thought = notice
+    } else if (row.decision?.safety && !row.recovered) {
       const message = integer(row.air) && row.air <= 12 ? 'How can I get my air back?' :
         row.decision.safety.inspect ? 'I felt a push. What’s behind me?' :
         row.decision.safety.cause === 'death' ? 'Can I find a safer way through?' : 'Can I move without getting hurt?'

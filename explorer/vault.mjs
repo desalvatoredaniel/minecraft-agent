@@ -3,6 +3,7 @@ import path from 'node:path'
 import { newMemory } from './mind.mjs'
 import { unpack } from './brain.mjs'
 import { recordDay, reviewFile, reviewText } from './review.mjs'
+import { contactNotice } from '../watch/hud.js'
 
 const instructions = `---
 mode: run
@@ -288,7 +289,10 @@ export function openVault(root, recall = undefined) {
     }
     if (choice?.study) lines.push('## My question', '', ...investigation(choice.study))
     if (choice?.decision?.researching) lines.push('I am exploring freely while the next question takes shape.', '')
-    if (choice) lines.push(choice.decision?.safety ? '## Recovering' : '## Next experiment', '', '**' + label(choice) + '**', '', prediction(choice.decision), '', choice.reason, '')
+    const notice = contactNotice(view?.contact)
+    if (notice) lines.push('**Awareness** ' + notice, '')
+    if (choice) lines.push(choice.decision?.safety ? '## Recovering' : choice.decision?.encounter ? '## Nearby movement' : '## Next experiment',
+      '', '**' + label(choice) + '**', '', prediction(choice.decision), '', choice.reason, '')
     const last = memory.recent.at(-1)
     if (last) {
       lines.push('## Recent experiences', '')

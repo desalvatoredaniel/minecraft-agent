@@ -8,6 +8,23 @@ import { manifest, settings } from './sync.mjs'
 
 const base = {step: 2, day: 1, tick: 40, kind: 'walk', first: ['a'], inventory: {private: true},
   pos: [100, 50, 40], decision: {private: 'private'}, reason: 'private', target: [99], health: 0}
+test('public sightings are spaced out, hearing never identifies a creature and old positions stay private', () => {
+  const t = newTimeline()
+  const contact = {source: 'sight', name: 'shadow', distance: 5.51, offset: -63, age: 1, id: 9083, pos: [9912], notes: 'private'}
+  function update(step, fields) {
+    t.append(step, {...base, step, decision: {encounter: true, contact: {...contact, ...fields}}})
+    return t.summary().thought
+  }
+  assert.match(update(2, {}).findings, /shadow.*right.*5.5 blocks/)
+  update(3, {})
+  assert.equal(update(4, {source: 'memory'}).topic, 'Last seen')
+  assert.doesNotMatch(JSON.stringify(update(5, {source: 'heard'})), /shadow|distance|9083|9912/)
+  assert.equal(update(6, {name: '<script>'}), null)
+  assert.equal(update(7, {distance: 30}), null)
+  update(18, {})
+  assert.equal(t.days.get(1).filter(e => e.type === 'monster').length, 2)
+  assert.doesNotMatch(JSON.stringify(t.days.get(1)), /script|private|9083|9912/)
+})
 test('the public timeline projects allowlisted data and rejects malformed events, repeat steps and unsafe text', () => {
   const t = newTimeline()
   for (const bad of [null, {}, {...base, kind: '__proto__'}, {...base, day: 0}, {...base, step: -2},

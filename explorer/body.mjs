@@ -1,5 +1,6 @@
 import { Vec3 } from 'vec3'
 import { gridSize, tryGrid } from './craft.mjs'
+import { visibleCreatures } from './perception.mjs'
 
 const rad = Math.PI / 180
 const range = 10
@@ -80,26 +81,6 @@ function visibleDrops(bot, eyes) {
   return drops.sort(nearFirst)
 }
 
-// The operator enabled attacks on monsters only. The client category is an
-// actuator boundary. No creature-specific tactics or stats enter the model.
-function creatures(bot, eyes) {
-  const visible = []
-  for (const entity of Object.values(bot.entities)) {
-    if (entity === bot.entity || entity.isValid === false || entity.type !== 'mob' ||
-        entity.kind !== 'Hostile mobs' || !entity.position || !Number.isFinite(entity.height)) continue
-    const point = entity.position.offset(0, entity.height * .55, 0)
-    const delta = point.minus(eyes)
-    const distance = delta.norm()
-    if (!distance || distance > range) continue
-    const angle = Math.atan2(-delta.x, -delta.z) - bot.entity.yaw
-    if (Math.cos(angle) < Math.cos(halfWidth * rad)) continue
-    const hit = bot.world.raycast(eyes, delta.normalize(), distance)
-    if (hit && eyes.distanceTo(hit.intersect) < distance) continue
-    visible.push({id: entity.id, name: entity.name, pos: coords(point), distance: rounded(distance)})
-  }
-  return visible.sort(nearFirst)
-}
-
 export function sense(bot) {
   const { position, eyeHeight, yaw, isInWater } = bot.entity
   // During a world transition the client can briefly have an invalid pose.
@@ -108,7 +89,7 @@ export function sense(bot) {
     throw new Error('Waiting for a valid player position')
   }
   const eyes = position.offset(0, eyeHeight, 0)
-  const encounters = creatures(bot, eyes)
+  const encounters = visibleCreatures(bot, eyes)
   const inventory = {}
   for (const { name, count } of bot.inventory.items()) inventory[name] = (inventory[name] ?? 0) + count
   return {
@@ -220,8 +201,9 @@ async function attempt(bot, action, interrupted) {
       const skipped = await emptyHand(bot)
       if (skipped) return skipped
       const creature = bot.entities[target.id]
-      if (!creature || !seen()) return 'Creature out of reach'
-      await bot.lookAt(creature.position.offset(0, creature.height * .55, 0))
+      const current = seen()
+      if (!creature || !current) return 'Creature out of reach'
+      await bot.lookAt(vector(current.pos))
       if (!seen() || bot.entities[target.id] !== creature || bot.heldItem) return 'Creature out of reach'
       let hurt = false, dead = false
       const hit = e => { if (e === creature) hurt = true }

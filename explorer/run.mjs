@@ -12,6 +12,7 @@ import { recorder, audience, reflectAtDawn } from './record.mjs'
 import { beginStudy } from './science.mjs'
 import { trackVitals, warning, recallSafety, newSafety } from './survival.mjs'
 import { trackAdventure } from './adventure.mjs'
+import { attention, trackCreatures } from './perception.mjs'
 import { pastDays, recordedSteps, sunrise } from './review.mjs'
 import { previousGoals } from './goals.mjs'
 
@@ -23,7 +24,7 @@ function connect(port, watch) {
   const session = new AbortController()
   const {signal} = session
   const vitals = trackVitals(bot)
-  let adventure
+  let adventure, perception
   for (const event of /** @type {const} */ (['error', 'end', 'kicked', 'death'])) {
     bot.on(event, () => session.abort(Error(event)))
   }
@@ -47,6 +48,7 @@ function connect(port, watch) {
       await new Promise(resolve => bot.once('spawn', () => resolve(undefined)))
       await bot.waitForChunksToLoad()
       adventure = trackAdventure(bot)
+      perception = trackCreatures(bot, vitals.wake)
       await bot.waitForTicks(8)
       signal.throwIfAborted()
       watch?.attach(bot)
@@ -56,7 +58,7 @@ function connect(port, watch) {
       const view = sense(bot)
       // Stamp journal entries with the world's clock, separately from the
       // inputs to the neural network.
-      return {...view, ...vitals.read(consume), ...adventure.read(consume),
+      return {...view, contact: perception.read(view.creatures), ...vitals.read(consume), ...adventure.read(consume),
         day: bot.time.day == null ? undefined : bot.time.day + 1, tick: bot.time.timeOfDay}
     },
     act: action => bounded(() => {
@@ -67,6 +69,7 @@ function connect(port, watch) {
     vitals: vitals.read,
     close() {
       vitals.close()
+      perception?.close()
       adventure?.close()
       session.abort(Error('closed'))
       watch?.attach(null)
@@ -140,7 +143,7 @@ export async function explore({vault, join, signal, watch = null, research = nul
         before = connection.observe()
         deciding = true
         sunrise(memory, before, focus)
-        if (research && focus === 'balanced' && !memory.lab?.active && !warning(memory, before)) {
+        if (research && focus === 'balanced' && !memory.lab?.active && !warning(memory, before) && !attention(before.contact)) {
           await research(memory, before, signal)
           const settings = vault.intention()
           if (signal.aborted || settings.mode !== 'run' || settings.focus !== focus) continue
@@ -150,11 +153,11 @@ export async function explore({vault, join, signal, watch = null, research = nul
           deciding = true
         }
         choice = choose(memory, before, focus)
-        if (research && focus === 'balanced' && !choice.study && !choice.goal && !choice.decision.safety) choice.decision.researching = true
+        if (research && focus === 'balanced' && !choice.study && !choice.goal && !choice.decision.safety && !choice.decision.encounter) choice.decision.researching = true
         show('Exploring · ' + (choice.decision.safety ? 'recovering' : focus), before, choice)
         deciding = false
         result = await connection.act(choice.action)
-        await connection.settle?.(choice.decision.safety ? 0 : 500)
+        await connection.settle?.(choice.decision.safety || choice.decision.encounter ? 0 : 500)
         after = connection.observe(true)
       } catch (error) {
         const final = connection?.vitals?.()

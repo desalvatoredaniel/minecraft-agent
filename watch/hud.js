@@ -4,6 +4,22 @@ const width = 900, height = 166
 
 const positive = n => Number.isSafeInteger(n) && n > 0
 
+// Positions are relative to Pip's gaze. The free camera can face elsewhere.
+export function contactNotice(c) {
+  if (!Number.isFinite(c?.offset) || Math.abs(c.offset) > 180) return null
+  const direction = Math.abs(c.offset) <= 22 ? 'ahead' : Math.abs(c.offset) >= 135 ? 'behind' : c.offset > 0 ? 'left' : 'right'
+  if (c.source === 'heard') return 'Pip heard movement  ·  ' + direction
+  if (!/^[a-z][a-z0-9_]{0,63}$/.test(c.name) || !Number.isFinite(c.distance)) return null
+  const name = c.name.replaceAll('_', ' ')
+  if (c.source === 'memory' && Number.isInteger(c.age) && c.age >= 0 && c.age < 6) {
+    return 'Last seen  ·  ' + name + '  ·  ' + (c.age ? c.age + 's ago' : 'just now')
+  }
+  if (c.source !== 'sight') return null
+  const distance = Math.round(c.distance * 10) / 10
+  return 'Pip sees ' + name + (c.count > 1 ? ' +' + (c.count - 1) : '') + '  ·  ' +
+    distance + (distance === 1 ? ' block ' : ' blocks ') + direction + (c.movement === 'closer' ? '  ·  closer' : '')
+}
+
 // The camera receives an interrupted action and then a state with no
 // current action. A reconnect alone says nothing about whether Pip died.
 export function respawnNotice(state) {

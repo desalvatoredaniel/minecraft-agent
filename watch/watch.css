@@ -194,6 +194,10 @@ h3 {font-size:clamp(22px,1.77vw,29px);line-height:1.2;font-weight:610;letter-spa
 /* A browser source for a local video encoder. The owner dashboard stays
    on the normal viewer URL. */
 #broadcast {display:none}
+#contact {position:absolute;top:73px;left:18px;max-width:calc(100% - 36px);padding:8px 12px;border-radius:10px;background:#211b19ed;color:#ffd597;font-size:14px;font-weight:600;pointer-events:none}
+#castContact {font-weight:650;color:#ffd597;margin-bottom:.5em}
+.broadcast #contact,#stage[data-mode=trail] #contact {display:none}
+@container(max-width:680px){#contact{top:58px;left:10px;max-width:calc(100% - 60px);font-size:12px}#stage:has(#contact:not([hidden])) .stage-bottom{display:none}}
 body.broadcast {overflow:hidden}
 .broadcast header,.broadcast aside,.broadcast .inventory,.broadcast #finding,
 .broadcast #fallback,.broadcast .stage-top,.broadcast .stage-bottom,.broadcast #caption {display:none!important}

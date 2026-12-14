@@ -89,6 +89,8 @@ function landscape(scene, ready, unavailable) {
 function monsterMarkers(scene) {
   const pool = [], cube = new T.BoxGeometry()
   const paint = [0x382f45, 0x665272, 0x2e2536, 0xffbe69].map(color => new T.MeshLambertMaterial({color}))
+  paint[1].emissive.setHex(0x241b2e)
+  paint[3].emissive.setHex(0xeb8b35)
   function make() {
     const root = new T.Group()
     function block(material, x, y, z, w, h, d) {
@@ -165,7 +167,7 @@ export function createScene(canvas, ready, unavailable, replay = false) {
   const ray = new T.Raycaster()
   let pose, action, angle = 0, pitch = 0, mode = 'follow'
   let orbit = 0, tilt = .44, zoom = 4.5, dragging = false, last = 0
-  let auto = true, elevation = tilt, reach = zoom, checked = 0
+  let auto = true, elevation = tilt, reach = zoom, checked = 0, sight
   const world = landscape(scene, section => {
     if (pose && Math.abs(section.sx - destination.x) <= 8 && Math.abs(section.sz - destination.z) <= 8 &&
         Math.abs(section.sy - destination.y) <= 18) ready()
@@ -188,6 +190,8 @@ export function createScene(canvas, ready, unavailable, replay = false) {
     sun.intensity = .24 + .35 * daylight
   }
   function experiment(decision) {
+    const contact = decision?.decision?.contact
+    sight = pose && contact?.source === 'sight' ? pose.yaw + contact.offset * Math.PI / 180 : undefined
     action = decision?.result ? null : decision?.kind
     focus.visible = !!decision?.target && ['mine', 'place', 'craft', 'use'].includes(action)
     if (focus.visible) focus.position.fromArray(decision.target).addScalar(.5)
@@ -236,6 +240,12 @@ export function createScene(canvas, ready, unavailable, replay = false) {
       return wall ? Math.max(0, wall.distance - .2) : zoom
     }
     if (!auto) elevation = tilt
+    else if (Number.isFinite(sight)) {
+      // Keep the line from Pip to the observation in frame when space
+      // permits. Never override a manually orbited or first-person camera.
+      const yaw = ease(orbit, sight + .24, 1 - Math.exp(-dt * 4))
+      if (clearance(yaw, tilt) >= Math.min(2.6, zoom)) orbit = yaw
+    }
     let length = clearance(orbit, elevation)
     if (auto && now - checked > 260) {
       checked = now
@@ -295,7 +305,7 @@ export function createScene(canvas, ready, unavailable, replay = false) {
   }
   if (!replay) requestAnimationFrame(frame)
   return {
-    reset(data) { pose = null; last = 0; checked = 0; reach = zoom; world.reset(data) },
+    reset(data) { pose = null; sight = undefined; last = 0; checked = 0; reach = zoom; world.reset(data) },
     pose: move, column: world.column, block: world.block, unload: world.unload,
     experiment, perspective, frame
   }

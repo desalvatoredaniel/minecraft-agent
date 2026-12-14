@@ -1,7 +1,7 @@
 // Dedicated encoder source. Only the spectator scene and synthesized game
 // audio enter this stream. There is no microphone, webcam or desktop capture.
 import { createScene } from './scene.js'
-import { drawHud, loadIcons, respawnNotice, sunriseNotice } from './hud.js'
+import { drawHud, loadIcons, respawnNotice, sunriseNotice, contactNotice } from './hud.js'
 import { makeTrack, synthesize } from './sounds.js'
 
 const W = 1280, H = 720
@@ -18,7 +18,7 @@ const images = new Map()
 const logo = new Image()
 logo.src = '/pip.svg'
 let ready = false, pose, hud, current, track, recorder, live, lastFrame = 0, lastMessage = 0
-let respawn, recap, recapUntil = 0, paused = false
+let respawn, recap, recapUntil = 0, paused = false, notice
 const game = createScene(world, () => { ready = true }, () => { ready = false }, true)
 const events = new EventSource('/events')
 const handlers = {
@@ -41,6 +41,7 @@ const handlers = {
   state(data) {
     live = data.status.startsWith('Exploring') || data.status === 'Choosing a question'
     respawn = respawnNotice(data)
+    notice = contactNotice(data.contact)
     paused = data.status.startsWith('Paused')
     current = data.current
     const review = sunriseNotice(current?.result)
@@ -81,7 +82,13 @@ function overlay(now) {
   caption('Pip', 96, 65, 22, '#fcfff8', 750)
   caption('Day ' + (pose.day + 1), 145, 64, 17, '#c5edbd')
   caption(clock, 211, 64, 17, '#fcfff8')
-  if (recap && now < recapUntil && pose.day === recap.day) {
+  if (notice) {
+    pen.font = '650 21px system-ui, sans-serif'
+    const width = Math.min(675, Math.ceil(pen.measureText(notice).width) + 44)
+    box(W - 32 - width, 28, width, 58)
+    pen.fillStyle = '#ffd597'
+    pen.fillText(notice, W - 10 - width, 65, width - 44)
+  } else if (recap && now < recapUntil && pose.day === recap.day) {
     box(W - 413, 28, 381, 119)
     caption(recap.heading, W - 390, 62, 23, '#f8d39a', 750)
     caption(recap.tests, W - 390, 93, 18, '#fcfff8')

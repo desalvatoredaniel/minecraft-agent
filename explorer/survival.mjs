@@ -1,5 +1,6 @@
 // Vital signs are generic feedback. No block names, recipes, enemies or
 // mappings between a particular hazard and an escape action live here.
+import { attention } from './perception.mjs'
 const round = n => +n.toFixed(2)
 const airLevel = n => Number.isFinite(n) ? Math.max(0, Math.min(20, n)) : null
 const lowAir = n => Number.isFinite(n) && n <= 12
@@ -37,6 +38,7 @@ export function trackVitals(bot) {
   bot.on('breath', breath)
   bot._client?.on('entity_velocity', velocity)
   return {
+    wake: alarm,
     interrupted: () => hits > 0 || lowAir(bot.oxygenLevel),
     read(consume = false) {
       const observation = {damage: round(loss), hits, air: airLevel(bot.oxygenLevel)}
@@ -76,6 +78,7 @@ export function recoveryOptions(pools, last, view = undefined) {
   // Break a run of ineffective movements by testing a different direction.
   // Never spend two consecutive emergency decisions only looking around.
   const stuck = last?.kind !== 'turn' && (last?.result === 'death' || last?.damage || Number.isFinite(view?.bearing) ||
+    Math.abs(view?.contact?.offset) > 30 ||
     (moving(last?.kind) && last.distance < .3 && Math.abs(last.rise) < .2))
   return pools.filter(([{action}]) => moving(action.kind) || action.kind === 'attack' || (stuck && action.kind === 'turn'))
 }
@@ -85,23 +88,25 @@ export function recoveryOptions(pools, last, view = undefined) {
 export function assess(memory, view, action, alert) {
   const {kind, degrees = 0} = action
   const state = memory.survival
-  if (!state) return {risk: 0, help: 0, tries: 0, relief: 0, inspect: false}
-  const record = state.outcomes[bucket(view, kind)]
+  const record = state?.outcomes[bucket(view, kind)]
   const [x, y, z] = view.pos
   const yaw = (view.yaw + degrees) * Math.PI / 180
   const area = moving(kind) || kind === 'turn' ? cell([x - 3 * Math.sin(yaw), y, z - 3 * Math.cos(yaw)]) : cell(view.pos)
-  const place = state.areas[area]
+  const place = state?.areas[area]
   const local = place ? Math.min(1, place.cost / 4) * .5 ** ((memory.steps - place.step) / 350) : 0
   const observed = record ? (record.hurt + 3 * record.deaths) / (record.count + 4) : 0
   const risk = round(Math.min(1.5, .65 * local + 2 * observed))
   const tries = record?.tries ?? 0, relief = record?.relief ?? 0
-  const help = alert ? round((2 * relief - (record?.worse ?? 0)) / (tries + 2) + .35 / Math.sqrt(tries + 1)) : 0
+  const help = alert && state ? round((2 * relief - (record?.worse ?? 0)) / (tries + 2) + .35 / Math.sqrt(tries + 1)) : 0
   // A felt push is not evidence of an attacker. Give looking back toward
   // its origin information value when that area is outside the current view.
-  const bearing = view.bearing ?? state.alert?.bearing
+  const contact = view.contact
+  const bearing = view.bearing ?? state?.alert?.bearing
   const angle = n => Math.abs(((n - bearing + 900) % 360) - 180)
-  const inspect = !!alert && kind === 'turn' && Number.isFinite(bearing) && !lowAir(view.air) &&
-    !view.creatures?.length && angle(view.yaw) > 48 && angle(view.yaw + degrees) <= 45
+  const seek = attention(contact, !!alert) && contact.source !== 'sight' && !view.creatures?.length &&
+    Math.abs(contact.offset) > 30 && Math.abs(((contact.offset - degrees + 540) % 360) - 180) <= 23
+  const inspect = kind === 'turn' && !lowAir(view.air) && (seek || (!!alert && !contact && Number.isFinite(bearing) &&
+    !view.creatures?.length && angle(view.yaw) > 48 && angle(view.yaw + degrees) <= 45))
   return {risk, help, tries, relief, inspect}
 }
 
@@ -165,7 +170,7 @@ export function noteSafety(memory, before, after, entry, fatal = null) {
   }
   if (death || damage || low || alert || after?.health <= 6 && after.health < (state.settled ?? 20)) {
     const cause = death ? 'death' : low ? 'air' : damage ? 'hurt' : alert ?? 'health'
-    const stable = hurt || low || delta < 0 ? 0 : 1 + (state.alert?.stable ?? 0)
+    const stable = hurt || low || delta < 0 || attention(after?.contact, true) ? 0 : 1 + (state.alert?.stable ?? 0)
     state.alert = {cause, stable, since: hurt ? entry.step : state.alert?.since ?? entry.step,
       bearing: damage && !death ? after?.bearing : undefined}
     state.lastAlarm = entry.step

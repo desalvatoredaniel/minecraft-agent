@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { WorldView } from 'prismarine-viewer/viewer/lib/worldView.js'
 import { heard, material } from '../watch/sounds.js'
+import { monster, sightRange } from './perception.mjs'
 
 const require = createRequire(import.meta.url)
 const assets = path.dirname(require.resolve('prismarine-viewer/public/worker.js'))
@@ -67,9 +68,9 @@ export function playerHud(bot) {
 // Spectator markers carry only a short-lived entity index, pose and size.
 // Never serialize player avatars, entity metadata, chat or custom names.
 export function creatureMarkers(bot) {
-  return Object.values(bot.entities ?? {}).filter(e => e.type === 'mob' && e.kind === 'Hostile mobs' &&
-    e.isValid !== false && Number.isInteger(e.id) && e.position && e.position.distanceTo(bot.entity.position) <= 14 &&
-    [e.width, e.height, e.yaw].every(Number.isFinite)).slice(0, 12).map(e =>
+  return Object.values(bot.entities ?? {}).filter(e => monster(e) && e.position.distanceTo(bot.entity.position) <= sightRange &&
+    [e.width, e.height, e.yaw].every(Number.isFinite)).sort((a, b) =>
+    a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position)).slice(0, 12).map(e =>
     ({id: e.id, pos: e.position.toArray(), yaw: e.yaw, width: e.width, height: e.height}))
 }
 
@@ -85,15 +86,23 @@ export function follow(bot, send) {
     priorHud = key
     send('hud', data)
   }
+  let lastPose = 0, hadCreatures = false
   const pose = () => {
     const {position, yaw, pitch, eyeHeight, isInWater, onGround} = bot.entity
     if (![position.x, position.y, position.z, yaw, pitch].every(Number.isFinite)) return
     const surface = onGround ? material(bot.blockAt?.(position.offset(0, -.1, 0), false)?.name) : undefined
     const creatures = creatureMarkers(bot)
+    lastPose = Date.now()
+    hadCreatures = creatures.length > 0
     send('pose', {pos: position.toArray(), yaw, pitch, eyeHeight, wet: !!isInWater, onGround, surface,
       ...(creatures.length ? {creatures} : {}),
       health: bot.health, ticks: bot.time.timeOfDay, day: bot.time.day})
     world.updatePosition(position).catch(lost)
+  }
+  // A monster moves even while Pip stands still. Refresh its position and
+  // emit the empty set once it leaves, independent of camera/player motion.
+  const activity = () => {
+    if (Date.now() - lastPose >= 100 && (hadCreatures || creatureMarkers(bot).length)) pose()
   }
   const listen = (name, position, volume, pitch) => {
     const cue = heard(name, position, volume, pitch, bot.entity)
@@ -110,6 +119,7 @@ export function follow(bot, send) {
   world.on('loadChunk', data => send('column', terrain(data)))
   world.on('unloadChunk', pos => send('removeColumn', pos))
   bot.on('move', pose)
+  bot.on('physicsTick', activity)
   bot.on('chunkColumnLoad', column)
   bot.on('blockUpdate', update)
   bot.on('health', pose)
@@ -126,6 +136,7 @@ export function follow(bot, send) {
   return () => {
     world.removeAllListeners()
     bot.off('move', pose)
+    bot.off('physicsTick', activity)
     bot.off('chunkColumnLoad', column)
     bot.off('blockUpdate', update)
     bot.off('health', pose)
@@ -152,7 +163,8 @@ export function snapshot(memory, status, view, choice, entry) {
     result: entry ?? null
   }
   return {
-    status, current, steps: memory.steps, trained: memory.model?.trained, start: memory.model?.start,
+    status, current, contact: current && !entry?.interrupted ? view?.contact : undefined,
+    steps: memory.steps, trained: memory.model?.trained, start: memory.model?.start,
     conclusion: previous ? {question: previous.question, verdict: previous.verdict, findings: previous.measurements} :
       memory.recent.findLast(r => r.conclusion)?.conclusion,
     recent: memory.recent, position: view?.pos, inventory: view?.inventory,

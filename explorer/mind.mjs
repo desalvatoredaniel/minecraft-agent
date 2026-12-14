@@ -2,6 +2,7 @@ import { breakSequence, curiosity, encode, freshModel, predict, random, train, u
 import { matches, recordStudy, studyBadge } from './science.mjs'
 import { assess, noteSafety, warning, recoveryOptions, safetyQuestion } from './survival.mjs'
 import { awardSurvival } from './adventure.mjs'
+import { attention } from './perception.mjs'
 import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
 
 export const newMemory = (seed = undefined) => ({
@@ -81,7 +82,9 @@ function *options(view, memory, study = undefined, plan = undefined) {
   for (const kind of view.wet ? ['swim', 'walk', 'jump'] : ['walk', 'jump']) {
     yield {action: {kind}, key: kind + ' · ' + scene}
   }
-  for (const degrees of [90, -90, 45, -45, 180]) yield {action: {kind: 'turn', degrees}, key: 'turn ' + degrees + '°'}
+  const turns = [90, -90, 45, -45, 180]
+  if (view.contact && view.contact.source !== 'sight') turns.push(135, -135)
+  for (const degrees of turns) yield {action: {kind: 'turn', degrees}, key: 'turn ' + degrees + '°'}
   for (const target of view.creatures ?? []) {
     if (target.distance <= 3) yield {action: {kind: 'attack', target}, key: 'attack ' + target.name}
   }
@@ -175,6 +178,13 @@ function features(model, view, recent, near, visited, {action, key}) {
   if (view.health < 20) common.push('health=' + Math.floor(view.health / 4))
   if (view.tick >= 13000) common.push('night')
   if (view.creatures?.length) common.push('nearby=' + symbol(view.creatures[0].name), 'proximity=' + Math.floor(view.creatures[0].distance))
+  const contact = view.contact
+  if (contact) {
+    common.push('sense=' + contact.source, 'bearing=' + Math.round(contact.offset / 45))
+    if (contact.source === 'sight') common.push('motion=' + contact.movement, 'number=' + Math.min(3, contact.count))
+    if (contact.source === 'memory') common.push('last=' + symbol(contact.name), 'ago=' + contact.age)
+    if (kind === 'turn') common.push('afterTurn=' + Math.round(Math.abs(((contact.offset - degrees + 540) % 360) - 180) / 45))
+  }
   if (Number.isFinite(view.air) && view.air < 20) common.push('air=' + Math.floor(view.air / 4))
   if (last?.damage || view.damage) common.push('hurt')
   if (last?.result === 'death') common.push('respawn')
@@ -196,13 +206,22 @@ function features(model, view, recent, near, visited, {action, key}) {
   return encode(kind, [...common, ...common.map(v => kind + '/' + v), ...labels.map(v => kind + '/' + v)])
 }
 
+function contactQuestion(contact, kind, inspect) {
+  if (contact.source === 'heard') return inspect ? 'What made that sound?' : 'Can I see what made that sound?'
+  const name = contact.name.replaceAll('_', ' ')
+  if (contact.source === 'memory') return 'Where did the ' + name + ' go?'
+  if (kind === 'attack') return 'What happens if I strike this ' + name + '?'
+  if (kind === 'turn') return 'Can I keep the ' + name + ' in view?'
+  return 'Can I move near the ' + name + ' without getting hurt?'
+}
+
 function explain(action, decision) {
   const {kind, target} = action
   if (decision.safety) {
     const {question, tries, relief} = decision.safety
     const detail = tries ? ' Air or health rose without a hit on ' + relief + ' of ' + tries + ' similar attempts.' :
       ' I have no recovery results for this move here yet.'
-    return question + (decision.exploring ? ' I’m testing a movement.' : ' I’m using my recovery scores.') + detail
+    return question + (decision.exploring ? ' I’m testing a response.' : ' I’m using my recovery scores.') + detail
   }
   const question = {
     walk: 'How far can I walk here?', jump: 'Can I get farther by jumping?',
@@ -224,7 +243,8 @@ function explain(action, decision) {
     : decision.adjusted ? 'I chose the best score after accounting for previous injuries.' : 'My model predicted the most progress for this choice.'
   const evidence = attempts ? effect + ' on ' + effects + ' of ' + attempts + ' earlier tries.' : 'No previous training examples for this experiment.'
   const recall = example ? ' At step ' + example.step + ' my inventory changed by ' + example.changes.join(', ') + '.' : ''
-  return question + ' ' + why + ' ' + evidence + recall
+  return (decision.encounter ? contactQuestion(decision.contact, kind, decision.inspect) : question) + ' ' +
+    (decision.inspect ? 'I’m turning toward the last direction I noticed.' : why) + ' ' + evidence + recall
 }
 
 export function choose(memory, view, focus = 'balanced') {
@@ -245,14 +265,18 @@ export function choose(memory, view, focus = 'balanced') {
     return memory.places[region([x - 4 * Math.sin(radians), y, z - 4 * Math.cos(radians)])]?.last >= model.start
   }
   const alert = warning(memory, view)
-  const encounter = view.creatures?.some(e => e.distance <= 3)
+  const creature = view.creatures?.[0]
+  if (!view.contact && creature) view = {...view, contact: {source: 'sight', name: creature.name, age: 0,
+    offset: creature.offset ?? 0, movement: 'steady', count: view.creatures.length, distance: creature.distance}}
+  const encounter = attention(view.contact, !!alert)
   let study = !alert && !encounter && focus === 'balanced' ? memory.lab?.active : undefined
   const plan = purpose(memory, view, focus, alert, encounter)
   const {all, tests, aimed} = candidates(view, memory, recent.at(-1), study, plan)
   const focused = all.filter(pool => group(pool[0].action.kind) === focus)
   let pools = focused.length && random(model) < .8 ? focused : all
   if (alert) pools = recoveryOptions(all, recent.at(-1), view)
-  else if (encounter) pools = all.filter(([{action}]) => ['attack', 'walk', 'jump', 'swim', 'turn'].includes(action.kind))
+  else if (encounter) pools = all.filter(([{action}]) => action.kind === 'attack' || travel(action.kind) ||
+    (action.kind === 'turn' && recent.at(-1)?.kind !== 'turn'))
   let testing = false
   // Reserve an unrestricted exploration draw on every step. Questions direct
   // a short experiment, never an entire route or a fixed progression.
@@ -288,7 +312,7 @@ export function choose(memory, view, focus = 'balanced') {
   }
   // Random exploration samples verbs uniformly, then targets. Under an
   // alarm, keep exploring possible escapes, with less random variation.
-  const epsilon = alert ? .12 : near ? .65 : .16 + .55 / Math.sqrt(1 + model.trained / 8)
+  const epsilon = alert ? .12 : encounter ? .2 : near ? .65 : .16 + .55 / Math.sqrt(1 + model.trained / 8)
   const exploring = !model.trained || random(model) < epsilon
   const ranked = pools.flat().sort((a, b) => b.score - a.score)
   const best = exploring ? pick(model, pick(model, pools)) : ranked[0]
@@ -308,8 +332,14 @@ export function choose(memory, view, focus = 'balanced') {
     example: example?.step >= model.start && example.changes.length ? {step: example.step, changes: example.changes} : null,
     prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
   }
-  if (alert) decision.safety = {cause: alert, question: best.evidence.inspect ?
-    'I felt a push. What’s behind me?' : safetyQuestion(alert, view), ...best.evidence}
+  if (view.contact) {
+    decision.contact = view.contact
+    decision.encounter = encounter
+    decision.inspect = best.evidence.inspect
+  }
+  if (alert) decision.safety = {cause: alert, question: encounter && alert !== 'air' && alert !== 'death' ?
+    contactQuestion(view.contact, best.action.kind, best.evidence.inspect) : best.evidence.inspect ?
+      'I felt a push. What’s behind me?' : safetyQuestion(alert, view), ...best.evidence}
   const pursuit = plan?.kind === 'paused' ? 'paused' : follow ? 'pursue' : testing ? 'study' : 'explore'
   const goal = goalBadge(plan, pursuit)
   const reason = follow && aimed.length ? plan.goal.question + ' ' + plan.note +

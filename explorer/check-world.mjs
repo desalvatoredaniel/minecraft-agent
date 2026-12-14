@@ -15,6 +15,7 @@ import { newMemory, choose, learn } from './mind.mjs'
 import { recordDay, sunrise } from './review.mjs'
 import { encode, train } from './brain.mjs'
 import { perform, sense } from './body.mjs'
+import { attention, trackCreatures } from './perception.mjs'
 
 const home = path.resolve(import.meta.dirname, '../server')
 assert.match(fs.readFileSync(path.join(home, 'eula.txt'), 'utf8'), /^eula=true\s*$/m, 'The installed server requires an accepted EULA.')
@@ -107,9 +108,15 @@ try {
   assert.deepEqual(before.counters, {})
   const sight = sense(bot).creatures?.find(e => e.id === entity.id)
   assert.ok(sight)
+  // Check the hand at contact. A server drop can fill the slot by the
+  // time the action settles, especially when the fixture dies in one hit.
+  const attack = bot.attack.bind(bot)
+  bot.attack = target => {
+    assert.equal(bot.heldItem, null)
+    attack(target)
+  }
   for (let i = 0; i < 3 && entity.isValid; i++) {
     const result = await perform(bot, {kind: 'attack', target: sight})
-    assert.equal(bot.heldItem, null)
     if (!result.startsWith('Creature ')) continue
     const inputs = encode('attack', [])
     const step = ++memory.steps
@@ -118,6 +125,7 @@ try {
     awardSurvival(memory, before, entry, tracker.read())
     if (result === 'Creature fell after contact') break
   }
+  bot.attack = attack
   assert.equal(memory.survival.kills, undefined)
   await bot.waitForTicks(340)
   const stats = tracker.read()
@@ -130,6 +138,57 @@ try {
   assert.equal(memory.survival.kills, 1)
   tracker.close()
   console.log('PASS vanilla kill statistic awarded once to the earlier encounter')
+  // The target is outside the old ten-block scan and screened by a low
+  // wall. Only the head should be exposed. A taller wall removes all sight.
+  send('fill -2 149 -16 2 149 -6 stone')
+  send('fill -1 150 -11 1 150 -11 stone')
+  send('fill -1 151 -11 1 151 -11 oak_slab[type=bottom]')
+  send('summon zombie 0.5 150 -13.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}')
+  await bot.waitForTicks(12)
+  await bot.look(0, 0, true)
+  const perception = trackCreatures(bot)
+  const eyes = () => {
+    const view = sense(bot)
+    return {...view, contact: perception.read(view.creatures)}
+  }
+  const exposed = eyes()
+  assert.equal(exposed.contact?.source, 'sight')
+  assert.ok(exposed.creatures[0].distance > 13 && exposed.creatures[0].distance < 15)
+  assert.ok(exposed.creatures[0].pos[1] > 151.5, 'only the upper body is visible above the low wall')
+  assert.notEqual(choose(newMemory(17), exposed).action.kind, 'attack')
+  await bot.look(Math.PI, 0, true)
+  const lost = eyes()
+  assert.equal(lost.creatures, undefined)
+  assert.equal(lost.contact?.source, 'memory')
+  assert.ok(Math.abs(lost.contact.offset) >= 178)
+  assert.ok(attention(lost.contact, true))
+  send('fill -1 151 -11 1 152 -11 stone')
+  await bot.waitForTicks(5)
+  await bot.look(0, 0, true)
+  assert.equal(eyes().creatures, undefined)
+  perception.close()
+  const fresh = trackCreatures(bot)
+  assert.equal(fresh.read(), undefined)
+  send('playsound minecraft:entity.zombie.ambient hostile ObserverTest 0.5 150 6.5 1 1')
+  await bot.waitForTicks(6)
+  const heard = fresh.read()
+  assert.equal(heard?.source, 'heard')
+  assert.ok(Math.abs(heard.offset) >= 178)
+  assert.ok(!('name' in heard) && !('distance' in heard))
+  console.log('PASS real sound from behind has direction only')
+  send('fill -1 150 -11 1 152 -11 air')
+  send('tp @e[type=zombie,limit=1,sort=nearest] 0.5 150 -5.5')
+  await bot.waitForTicks(12)
+  const close = sense(bot)
+  const cue = fresh.read(close.creatures)
+  assert.equal(cue?.source, 'sight')
+  assert.ok(cue.distance > 5 && cue.distance < 7)
+  const watch = choose(newMemory(19), {...close, contact: cue})
+  assert.ok(watch.decision.encounter)
+  assert.ok(['walk', 'jump', 'turn'].includes(watch.action.kind))
+  fresh.close()
+  send('kill @e[type=zombie]')
+  console.log('PASS direct sight at fourteen blocks, last seen behind, full occlusion, six-block attention before reach')
   if (overnight) {
     // Set up before nightfall, then wait for every server clock update to
     // dawn. No further changes to the clock and no data from Pip's vault.

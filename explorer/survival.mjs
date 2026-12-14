@@ -6,7 +6,13 @@ const airLevel = n => Number.isFinite(n) ? Math.max(0, Math.min(20, n)) : null
 const lowAir = n => Number.isFinite(n) && n <= 12
 const cell = pos => pos.map(v => Math.floor(v / 4)).join(',')
 const moving = kind => ['walk', 'jump', 'swim'].includes(kind)
-const bucket = (view, kind) => [Number(!!view.wet), lowAir(view.air) ? 'short' : 'normal', kind].join('/')
+// Compare actions under the same observable conditions. Ordinary walking
+// should not swamp the evidence for walking during a close encounter.
+function bucket(view, kind, contact = view.contact) {
+  const key = [Number(!!view.wet), lowAir(view.air) ? 'short' : 'normal', kind].join('/')
+  if (!contact) return key
+  return key + (contact.source === 'sight' && contact.distance <= 3 ? '/in-reach' : '/noticed')
+}
 
 // Read all server updates, including hits followed by regeneration between
 // action boundaries. Wake a resting agent and interrupt a long dig. Never
@@ -147,7 +153,7 @@ export function noteSafety(memory, before, after, entry, fatal = null) {
   const hurt = damage > 0 || death
   const low = lowAir(air)
   const location = after?.pos ?? before.pos
-  const row = state.outcomes[bucket(before, entry.kind)] ??= {count: 0, hurt: 0, deaths: 0, tries: 0, relief: 0, worse: 0}
+  const row = state.outcomes[bucket(before, entry.kind, entry.decision?.contact)] ??= {count: 0, hurt: 0, deaths: 0, tries: 0, relief: 0, worse: 0}
   row.count++
   row.hurt += Number(damage > 0)
   row.deaths += Number(death)
@@ -216,7 +222,7 @@ export function recallSafety(state, rows, start, limit) {
     if (type !== 'end' || !active || active.step !== data.step) continue
     const death = data.result === 'death'
     if (!data.interrupted || death) {
-      const row = state.outcomes[bucket(active, data.kind)] ??= {count: 0, hurt: 0, deaths: 0, tries: 0, relief: 0, worse: 0}
+      const row = state.outcomes[bucket(active, data.kind, data.decision?.contact)] ??= {count: 0, hurt: 0, deaths: 0, tries: 0, relief: 0, worse: 0}
       row.count++
       row.hurt += Number(hits > 0)
       row.deaths += Number(death)

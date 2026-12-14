@@ -1,13 +1,41 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { assess, trackVitals, newSafety, recallSafety, warning } from './survival.mjs'
+import { assess, trackVitals, newSafety, recallSafety, warning, noteSafety } from './survival.mjs'
 import { newMemory, learn, choose } from './mind.mjs'
 import { beginStudy } from './science.mjs'
 import { train, encode, breakSequence } from './brain.mjs'
 
 const view = (more = {}) => ({pos: [1, 3, 2], yaw: 0, wet: false, air: 20, health: 20,
   blocks: [{pos: [2, 3, 2], name: 'x', distance: 1}], inventory: {x: 2}, drops: [], ...more})
+
+test('recovery compares like encounters and can learn either response from observed results', () => {
+  const contact = {source: 'sight', distance: 2, offset: 0}
+  const sight = view({contact})
+  const noise = view({contact: {source: 'heard', age: 1, offset: 90}})
+  const memory = view({contact: {source: 'memory', age: 1, distance: 1, offset: 90}})
+  const ordinary = view()
+  for (const best of ['jump', 'walk']) {
+    const other = best === 'jump' ? 'walk' : 'jump'
+    const m = newMemory(44)
+    const result = (v, kind, hurt) => noteSafety(m, v, {...v, damage: hurt ? 1 : 0, health: hurt ? 19 : 20},
+      {kind, step: ++m.steps, decision: {safety: {cause: 'hurt'}}})
+    const assessHere = (v, kind) => assess(m, v, {kind}, 'hurt')
+    for (let i = 0; i < 100; i++) result(ordinary, other, false)
+    assert.equal(assessHere(sight, other).tries, 0)
+    for (let i = 0; i < 4; i++) {
+      result(sight, best, false)
+      result(sight, other, true)
+      result(noise, other, false)
+      result(noise, best, true)
+    }
+    assert.equal(assessHere(sight, other).tries, 4)
+    assert.equal(assessHere(ordinary, other).tries, 100)
+    assert.ok(assessHere(sight, best).risk < assessHere(sight, other).risk)
+    assert.ok(assessHere(memory, other).risk < assessHere(memory, best).risk)
+    assert.equal(assessHere(view({contact: {...contact, distance: 4}}), best).risk, assessHere(noise, best).risk)
+  }
+})
 
 test('server hits wake the agent, cancel a long dig and survive immediate healing', async () => {
   let cancelled = 0

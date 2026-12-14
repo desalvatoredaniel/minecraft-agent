@@ -20,13 +20,13 @@ function scene() {
   const controls = []
   const bot = {
     world, blockAt: world.getBlock, health: 17, _client: new EventEmitter(),
-    entity: { position: new Vec3(0.5, 1, 0.5), eyeHeight: 1.62, yaw: 0, isInWater: true },
+    entity: { position: new Vec3(0.5, 1, 0.5), eyeHeight: 1.62, yaw: 0, pitch: 0, isInWater: true },
     entities: {},
     inventory: { items: () => [{ name: 'x', count: 3 }, { name: 'x', count: 2 }] },
     setControlState(key, value) { controls.push([key, value]) },
     clearControlStates() { controls.push('clear') },
     async waitForTicks(ticks) { controls.push(ticks) },
-    async look(yaw) { this.entity.yaw = yaw },
+    async look(yaw, pitch) { Object.assign(this.entity, {yaw, pitch}) },
     async lookAt(point) { controls.push(point.toArray()) }
   }
   const wall = (z, name) => {
@@ -37,7 +37,7 @@ function scene() {
   const drop = (z, name) => {
     bot.entities[name] = { position: new Vec3(0.5, 1, z), getDroppedItem: () => ({ name }) }
   }
-  return { bot, controls, wall, drop }
+  return { bot, controls, wall, drop, cells }
 }
 
 test('observations contain only first hits and exposed drops in the gaze sweep', () => {
@@ -51,7 +51,7 @@ test('observations contain only first hits and exposed drops in the gaze sweep',
   drop(-12, 'far')
   bot.entities.pending = { position: new Vec3(0.5, 1, -1), getDroppedItem() { throw Error('pending') } }
   const { blocks, drops, ...self } = sense(bot)
-  assert.deepEqual(self, { pos: [0.5, 1, 0.5], yaw: 0, health: 17, wet: true, inventory: { x: 5 } })
+  assert.deepEqual(self, { pos: [0.5, 1, 0.5], yaw: 0, pitch: 0, health: 17, wet: true, inventory: { x: 5 } })
   assert.deepEqual(blocks[0], { name: 'near', pos: [0, 2, -3], face: [0, 0, 1], distance: 2.5 })
   assert.ok(blocks.every(block => block.name === 'near' && block.distance <= 10))
   assert.equal(new Set(blocks.map(block => block.pos.join())).size, blocks.length)
@@ -69,6 +69,58 @@ test('turns change the field of view and distance limits hold without occlusion'
   assert.equal(sense(bot).yaw, 270)
   await perform(bot, { kind: 'turn', degrees: -90 })
   assert.equal(sense(bot).blocks[0].name, 'behind')
+})
+
+test('the whole sight fan rotates, with an exact center ray at either pole even on cell boundaries', async () => {
+  const {bot, cells} = scene()
+  for (const y of [4, 5, 0, -1]) cells.set(new Vec3(0, y, 0).toString(), 'same')
+  assert.ok(!sense(bot).blocks.some(b => b.pos[1] >= 4))
+  const cast = bot.world.raycast.bind(bot.world)
+  const rays = []
+  bot.world.raycast = (origin, ray, distance) => {
+    rays.push(ray.toArray().map(x => +x.toFixed(8)).join())
+    return cast(origin, ray, distance)
+  }
+  for (const yaw of [0, .72, 3, 4.91]) {
+    bot.entity.yaw = yaw
+    for (const x of [0, .5, .999999]) {
+      bot.entity.position = new Vec3(x, 1, x)
+      for (const sign of [1, -1]) {
+        await perform(bot, {kind: 'turn', pitch: sign * 90})
+        bot.entity.pitch -= sign * .07 * Math.PI / 180
+        rays.length = 0
+        const view = sense(bot)
+        assert.equal(bot.entity.yaw, yaw)
+        assert.equal(view.pitch, sign * 90)
+        assert.equal(new Set(rays).size, 72)
+        assert.ok(rays.includes([0, sign, 0].join()))
+        assert.deepEqual(view.blocks.map(b => b.pos[1]), [sign > 0 ? 4 : 0])
+        assert.deepEqual(view.blocks[0].face, [0, -sign, 0])
+      }
+    }
+  }
+  await perform(bot, {kind: 'turn', degrees: 45})
+  assert.equal(sense(bot).pitch, 0)
+})
+
+test('drops and reachable targets follow the current pitch and still require clear sight', async () => {
+  const {bot, cells} = scene()
+  const item = y => ({position: new Vec3(.5, y, .5), getDroppedItem: () => ({name: 'item'})})
+  bot.entities = {near: item(4), hidden: item(7), far: item(15)}
+  cells.set(new Vec3(0, 5, 0).toString(), 'ceiling')
+  assert.deepEqual(sense(bot).drops, [])
+  await perform(bot, {kind: 'turn', pitch: 90})
+  const {blocks: [target], drops} = sense(bot)
+  assert.deepEqual(drops.map(d => d.pos[1]), [4])
+  assert.equal(target.name, 'ceiling')
+  await perform(bot, {kind: 'turn', pitch: 0})
+  assert.match(await perform(bot, {kind: 'use', target}), /no longer visible/)
+  for (const action of [{pitch: NaN}, {pitch: 45}, {pitch: 90, degrees: 45}, {pitch: null}]) {
+    assert.equal(await perform(bot, {kind: 'turn', ...action}), 'Invalid turn')
+  }
+  assert.equal(sense(bot).pitch, 0)
+  bot.entity.pitch = NaN
+  assert.throws(() => sense(bot), /valid player position/)
 })
 
 test('only visible monsters can be approached with the attack control, never players, passive creatures or stale IDs', async () => {
@@ -273,6 +325,10 @@ test('only a confirmed, in-view, unoccluded attachment remains available to use'
   assert.equal(see(), false)
   assert.equal(await perform(bot, {kind: 'place', target: block, item: 'x'}), 'Placement observed')
   assert.equal(events.listenerCount('blockPlaced'), 0)
+  assert.equal(see(), true)
+  await perform(bot, {kind: 'turn', pitch: 90})
+  assert.equal(see(), false)
+  await perform(bot, {kind: 'turn', pitch: 0})
   assert.equal(see(), true)
   bot.entity.yaw = Math.PI
   assert.equal(see(), false)

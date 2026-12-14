@@ -29,8 +29,12 @@ function series(m = newMemory(23), start = view(), vault = undefined) {
   const step = (kind = 'walk', dx = 0, dy = 0, result = 'Held movement controls', extra = {}) => {
     const before = here
     const after = {...before, pos: [before.pos[0] + dx, before.pos[1] + dy, before.pos[2]], ...extra}
-    const c = {action: {kind, target}, key: kind + ' opaque', inputs: encode(kind, []),
-      reason: 'test', decision: {trained: m.model.trained, focus: 'balanced'}}
+    const control = kind === 'turn' && extra.yaw !== undefined
+      ? {action: {kind, degrees: extra.yaw - before.yaw}, key: 'turn ' + (extra.yaw - before.yaw) + '°'}
+      : kind === 'turn' && extra.pitch !== undefined
+        ? {action: {kind, pitch: extra.pitch}, key: extra.pitch > 0 ? 'turn up' : extra.pitch < 0 ? 'turn down' : 'turn level'}
+        : {action: {kind, target}, key: kind + ' opaque'}
+    const c = {...control, inputs: encode(kind, []), reason: 'test', decision: {trained: m.model.trained, focus: 'balanced'}}
     learn(m, before, c, result, result === 'death' || result === 'interrupted' ? null : after)
     if (vault) vault.record(m, before, c, after)
     here = after
@@ -69,6 +73,62 @@ test('turning recalls a glimpse at the same spot, then forgets it with movement,
   assert.ok(!glimpse(s.now()))
   s.step('turn', 0, 0, 'interrupted')
   assert.ok(spatialInputs(s.m, s.now()).inputs.every(x => !x.startsWith('glimpses=')))
+})
+
+test('vertical glimpses retain only the nearest observed distance in the current column, independent of yaw', () => {
+  const s = series(newMemory(8), view({pos: [-.3, 2, 1.5], blocks: [cell(-1, 2, 0, 1)]}))
+  const inputs = () => spatialInputs(s.m, s.now()).inputs
+  const overhead = cell(-1, 6, 1, 2.4, [0, -1, 0])
+  s.step('turn', 0, 0, 'Looked straight up', {pitch: 90, blocks: [
+    cell(0, 4, 1, 1), cell(-1, 4, 0, 1), cell(-1, 1, 1, 1.9), cell(-1, 8, 1, 4.4), overhead
+  ]})
+  assert.ok(inputs().includes('pitch=90'))
+  assert.ok(inputs().includes('vertical=2?'))
+  s.step('turn', 0, 0, 'Looked straight down', {pitch: -90, blocks: [cell(-1, 1, 1, 1.6)]})
+  assert.ok(inputs().includes('pitch=-90'))
+  assert.ok(inputs().includes('vertical=21'))
+  s.step('use', 0, 0, 'No visible response', {pitch: 32, blocks: [cell(-1, 3, -2, 3)]})
+  assert.ok(inputs().includes('pitch=upward'))
+  s.step('turn', 0, 0, 'Turned', {pitch: 0, yaw: 90, blocks: []})
+  assert.deepEqual(inputs(), ['levels=????', 'lanes=???', 'glimpses=??1', 'vertical=21'])
+  assert.equal(s.evidence(), undefined)
+  const saved = JSON.parse(JSON.stringify(s.m))
+  assert.deepEqual(spatialInputs(saved, s.now()).inputs, inputs())
+  delete saved.mobility.vertical
+  assert.notDeepEqual(pick(s.m, s.now(), 'walk').inputs, pick(saved, s.now(), 'walk').inputs)
+  s.step('turn', 0, 0, 'Looked straight up', {pitch: 90, blocks: [cell(-2, 4, 1, 1)]})
+  assert.ok(inputs().includes('vertical=?1'))
+  s.step('turn', 0, 0, 'Looked straight down', {pitch: -90, blocks: []})
+  assert.ok(inputs().every(k => !k.startsWith('vertical=')))
+})
+
+test('vertical recall expires per direction and cannot survive leaving the cell, interruptions or death', () => {
+  const remembered = () => {
+    const s = series()
+    s.step('turn', 0, 0, 'Looked straight up', {pitch: 90, blocks: [cell(0, 8, 0, 4.4)]})
+    s.step('turn', 0, 0, 'Looked straight down', {pitch: -90, blocks: [target]})
+    s.step('turn', 0, 0, 'Looked level', {pitch: 0, blocks: []})
+    return s
+  }
+  const read = s => spatialInputs(s.m, s.now()).inputs.find(k => k.startsWith('vertical='))
+  const s = remembered()
+  s.run(21, 0, 'turn')
+  assert.equal(read(s), 'vertical=31')
+  s.run(1, 0, 'turn')
+  assert.equal(read(s), 'vertical=?1')
+  s.run(1, 0, 'turn')
+  assert.equal(read(s), undefined)
+  for (const [dx, dy] of [[.51, 0], [0, -.1]]) {
+    const moved = remembered()
+    moved.step('walk', dx, dy)
+    moved.step('walk', -dx, -dy)
+    assert.equal(read(moved), undefined)
+  }
+  for (const reason of ['interrupted', 'death']) {
+    const lost = remembered()
+    lost.step('turn', 0, 0, reason)
+    assert.equal(read(lost), undefined)
+  }
 })
 
 test('movements alone establish a baseline, with no reward for first readings, ordinary crafting or bouncing', () => {

@@ -1,6 +1,6 @@
 import { createScene } from './scene.js'
 import { gameSound } from './audio.js'
-import { liveHud, respawnNotice, contactNotice, choiceLabel, thoughtLine, movementLine, movementChange } from './hud.js'
+import { liveHud, respawnNotice, contactNotice, choiceLabel, thoughtLine, movementLine, movementChange, gazeLabel } from './hud.js'
 
 const el = id => document.getElementById(id)
 const clean = text => text.replaceAll('_', ' ')
@@ -21,6 +21,8 @@ const hud = liveHud()
 window.addEventListener('hashchange', streamLayout)
 
 function actionName(step) {
+  const gaze = gazeLabel(step)
+  if (gaze) return gaze
   if (step.kind === 'craft') {
     const inputs = [...new Set(step.grid?.filter(Boolean))]
     return inputs.length ? (step.grid.length === 9 ? '3×3 · ' : '') + 'Craft with ' + clean(inputs.join(' + ')) : 'Craft'
@@ -32,7 +34,7 @@ function actionName(step) {
 function outcome(step) {
   if (step.interrupted) return step.result === 'death' ? 'Pip died' : 'Outcome unknown'
   const info = []
-  if (step.kind === 'turn') info.push(step.effect ? 'New surface in sight' : 'Same kinds of surfaces')
+  if (step.kind === 'turn') info.push(step.effect ? 'Different kind of surface in sight' : 'No different kind of surface')
   else if (step.kind === 'pickup') info.push(step.effect ? 'Item collected' : 'No matching pickup')
   else if (['walk', 'jump', 'swim'].includes(step.kind)) {
     info.push(step.distance ? 'Moved ' + step.distance + ' blocks' : 'No horizontal movement')

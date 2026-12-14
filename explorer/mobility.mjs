@@ -2,7 +2,7 @@
 // A missing ray sample is unknown, even when a spectator can see the area.
 import { adjustReturns } from './brain.mjs'
 
-const horizon = 48, window = 6
+const horizon = 48, window = 6, glimpseLife = 24
 const valid = p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 const turn = yaw => (Math.round(yaw / 45) % 8 + 8) % 8
@@ -41,6 +41,29 @@ function continuous(state, view, step) {
   return state?.step === step && valid(state.pos) && valid(view.pos) && distance(state.pos, view.pos) < .6 && !view.damage
 }
 
+// A side ray can hit a closer surface than the one directly above or below.
+// Only keep a distance bucket for the column Pip actually looked along.
+function verticalSight(prior, view, step) {
+  const here = cell(view.pos)
+  const old = prior?.cell === here ? prior : undefined
+  let up = step - old?.up?.step < glimpseLife ? old.up : undefined
+  let down = step - old?.down?.step < glimpseLife ? old.down : undefined
+  if (view.pitch === 90 || view.pitch === -90) {
+    const [x, y, z] = view.pos.map(Math.floor)
+    let nearest
+    for (const {pos, distance: d} of view.blocks) {
+      if (!valid(pos) || !Number.isFinite(d) || d < 0 || pos[0] !== x || pos[2] !== z) continue
+      if (view.pitch === 90 ? pos[1] <= y : pos[1] > y) continue
+      nearest = Math.min(nearest ?? Infinity, d)
+    }
+    // A fresh observation with no hit supersedes any remembered distance.
+    const seen = nearest == null ? undefined : {step, center: range(nearest)}
+    if (view.pitch === 90) up = seen
+    else down = seen
+  }
+  if (up || down) return {cell: here, up, down}
+}
+
 function recall(state, step) {
   const moves = state?.moves.filter(r => step - r.step < horizon)
   if (!moves?.length) return
@@ -68,9 +91,15 @@ export function spatialInputs(memory, view) {
   const inputs = ['levels=' + levels, 'lanes=' + lanes]
   const prior = [2, 4, 6].map(delta => {
     const seen = state?.look[(turn(view.yaw) + delta) % 8]
-    return seen?.cell === cell(view.pos) && steps - seen.step < 24 ? seen.center : '?'
+    return seen?.cell === cell(view.pos) && steps - seen.step < glimpseLife ? seen.center : '?'
   }).join('')
   if (prior !== '???') inputs.push('glimpses=' + prior)
+  if (Number.isFinite(view.pitch) && view.pitch !== 0) {
+    const tilt = Math.abs(view.pitch) === 90 ? view.pitch : view.pitch > 0 ? 'upward' : 'downward'
+    inputs.push('pitch=' + tilt)
+  }
+  const vertical = verticalSight(state?.vertical, view, steps)
+  if (vertical) inputs.push('vertical=' + (vertical.up?.center ?? '?') + (vertical.down?.center ?? '?'))
   const recent = recall(state, steps)
   if (recent) {
     inputs.push('movement=' + recent.status, 'reach=' + Math.min(4, Math.floor(recent.span)))
@@ -131,7 +160,10 @@ export function noteMobility(memory, before, entry, after) {
     {history: old?.history ?? [], paid: old?.paid, moves: [], trace: [], look: {}}
   state.step = step
   state.pos = after.pos.slice()
+  const prior = verticalSight(state.vertical, before, step - 1)
+  state.vertical = verticalSight(prior, after, step)
   for (const view of [before, after]) {
+    if ((view.pitch ?? 0) !== 0) continue
     const center = profile(view).lanes[1]
     state.look[turn(view.yaw)] = {step, cell: cell(view.pos), center}
   }

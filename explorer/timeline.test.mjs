@@ -8,6 +8,18 @@ import { manifest, settings } from './sync.mjs'
 
 const base = {step: 2, day: 1, tick: 40, kind: 'walk', first: ['a'], inventory: {private: true},
   pos: [100, 50, 40], decision: {private: 'private'}, reason: 'private', target: [99], health: 0}
+test('vertical turns show only the measured direction on the public timeline', () => {
+  for (const [key, label] of [['turn up', 'Looking straight up'], ['turn down', 'Looking straight down'],
+    ['turn level', 'Looking level'], ['turn up private', 'Looking around'], ['turn 45°', 'Looking around']]) {
+    const t = newTimeline()
+    t.append(100, {...base, kind: 'turn', key, effect: false, decision: {exploring: true}})
+    const {current, thought} = t.summary()
+    assert.equal(current.action, label)
+    assert.ok(thought.findings.startsWith(label))
+    assert.doesNotMatch(JSON.stringify(t.summary()), /private/)
+  }
+})
+
 test('an unpaired or stalled free choice suppresses the time share without losing the choice counts', () => {
   for (const elapsed of [undefined, 0, -1, 30001, Infinity]) {
     const t = newTimeline()

@@ -102,7 +102,8 @@ export function assess(memory, view, action, alert) {
   const record = state?.outcomes[bucket(view, kind)]
   const [x, y, z] = view.pos
   const yaw = (view.yaw + degrees) * Math.PI / 180
-  const area = moving(kind) || kind === 'turn' ? cell([x - 3 * Math.sin(yaw), y, z - 3 * Math.cos(yaw)]) : cell(view.pos)
+  const steering = kind === 'turn' && action.pitch === undefined
+  const area = moving(kind) || steering ? cell([x - 3 * Math.sin(yaw), y, z - 3 * Math.cos(yaw)]) : cell(view.pos)
   const place = state?.areas[area]
   const local = place ? Math.min(1, place.cost / 4) * .5 ** ((memory.steps - place.step) / 350) : 0
   const observed = record ? (record.hurt + 3 * record.deaths) / (record.count + 4) : 0
@@ -116,7 +117,7 @@ export function assess(memory, view, action, alert) {
   const angle = n => Math.abs(((n - bearing + 900) % 360) - 180)
   const seek = attention(contact, !!alert) && contact.source !== 'sight' && !view.creatures?.length &&
     Math.abs(contact.offset) > 30 && Math.abs(((contact.offset - degrees + 540) % 360) - 180) <= 23
-  const inspect = kind === 'turn' && !lowAir(view.air) && (seek || (!!alert && !contact && Number.isFinite(bearing) &&
+  const inspect = steering && !lowAir(view.air) && (seek || (!!alert && !contact && Number.isFinite(bearing) &&
     !view.creatures?.length && angle(view.yaw) > 48 && angle(view.yaw + degrees) <= 45))
   return {risk, help, tries, relief, inspect}
 }

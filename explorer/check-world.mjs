@@ -83,6 +83,42 @@ try {
   send('give ObserverTest wheat 9')
   await fixture('crafting station and inventory', () => bot.entity.position.distanceTo(new Vec3(.5, 150, .5)) < .1 &&
     block(150, -2) === 'crafting_table' && holding('wheat', 9))
+  // Two stacked blocks hide one another directly above the eyes. Use a
+  // nonzero heading so a pitch control that resets yaw fails this check.
+  send('fill 0 153 0 0 154 0 stone')
+  send('setblock 0 148 0 stone')
+  await fixture('vertical surfaces', () => [148, 149, 153, 154].every(y => block(y, 0) === 'stone'))
+  await bot.look(Math.PI / 12, 0, true)
+  const level = sense(bot)
+  const inColumn = (view, y) => view.blocks.find(b => b.pos.join() === '0,' + y + ',0')
+  const look = async pitch => {
+    await perform(bot, {kind: 'turn', pitch})
+    const view = sense(bot)
+    assert.equal(view.pitch, pitch)
+    assert.equal(view.yaw, level.yaw)
+    return view
+  }
+  assert.equal(inColumn(level, 153), undefined)
+  const standingEyeHeight = 1.62
+  const above = await look(90)
+  assert.deepEqual(inColumn(above, 153)?.face, [0, -1, 0])
+  assert.ok(Math.abs(inColumn(above, 153).distance - (3 - standingEyeHeight)) < .01)
+  assert.equal(inColumn(above, 154), undefined)
+  send('setblock 0 153 0 air')
+  await fixture('opening overhead', () => block(153, 0) === 'air')
+  assert.deepEqual(inColumn(sense(bot), 154)?.face, [0, -1, 0])
+  const below = await look(-90)
+  assert.deepEqual(inColumn(below, 149)?.face, [0, 1, 0])
+  assert.ok(Math.abs(inColumn(below, 149).distance - standingEyeHeight) < .01)
+  assert.equal(inColumn(below, 148), undefined)
+  assert.equal(inColumn(below, 154), undefined)
+  const restored = await look(0)
+  assert.equal(inColumn(restored, 154), undefined)
+  assert.ok(restored.blocks.some(b => b.name === 'crafting_table'))
+  send('setblock 0 154 0 air')
+  send('setblock 0 148 0 air')
+  await fixture('cleared vertical surfaces', () => [148, 153, 154].every(y => block(y, 0) === 'air'))
+  console.log('PASS up, down and level preserve heading and reveal only the first vertical surface')
   await bot.look(0, 0, true)
   const target = sense(bot).blocks.find(b => b.name === 'crafting_table')
   assert.ok(target, 'visible fixture')

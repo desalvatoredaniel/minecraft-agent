@@ -36,6 +36,12 @@ function *options(view, memory, study = undefined, plan = undefined) {
   const turns = [90, -90, 45, -45, 180]
   if (view.contact && view.contact.source !== 'sight') turns.push(135, -135)
   for (const degrees of turns) yield {action: {kind: 'turn', degrees}, key: 'turn ' + degrees + '°'}
+  // Share the turn pool. Each vertical stop has its own evidence, with
+  // no extra exploration draw or bonus just for changing the gaze.
+  for (const pitch of [90, -90, 0]) {
+    if ((view.pitch ?? 0) === pitch) continue
+    yield {action: {kind: 'turn', pitch}, key: pitch > 0 ? 'turn up' : pitch < 0 ? 'turn down' : 'turn level'}
+  }
   for (const target of view.creatures ?? []) {
     if (target.distance <= 3) yield {action: {kind: 'attack', target}, key: 'attack ' + target.name}
   }
@@ -93,12 +99,14 @@ function observeLabels(model, view) {
 
 // Reservoir sampling limits the cost of large inventories without permanently
 // hiding a valid combination. Each motor verb has its own reservoir.
-function candidates(view, memory, last, study, plan) {
+function candidates(view, memory, last, study, plan, responding) {
   const {model} = memory
   const groups = new Map()
   const experiments = new Map()
   const goals = new Map()
   for (const option of options(view, memory, study, plan)) {
+    // Preserve the existing emergency choices and bearing checks.
+    if (responding && option.action.pitch !== undefined) continue
     if (last?.interrupted && option.key === last.key) continue
     sample(groups, option)
     if (fitsStudy(memory, study, option.action, option.key, view)) sample(experiments, option)
@@ -133,7 +141,7 @@ function features(model, view, recent, near, visited, space, {action, key, prior
     if (familiar(contact)) common.push('repeatedSound')
     if (contact.source === 'sight') common.push('motion=' + contact.movement, 'number=' + Math.min(3, contact.count))
     if (contact.source === 'memory') common.push('last=' + symbol(contact.name), 'ago=' + contact.age)
-    if (kind === 'turn') common.push('afterTurn=' + Math.round(Math.abs(((contact.offset - degrees + 540) % 360) - 180) / 45))
+    if (degrees !== undefined) common.push('afterTurn=' + Math.round(Math.abs(((contact.offset - degrees + 540) % 360) - 180) / 45))
   }
   if (Number.isFinite(view.air) && view.air < 20) common.push('air=' + Math.floor(view.air / 4))
   if (last?.damage || view.damage) common.push('hurt')
@@ -143,8 +151,9 @@ function features(model, view, recent, near, visited, space, {action, key, prior
   if (rate !== .5) labels.push('pastEffects=' + Math.round(rate * 4))
   if (recentlyStopped) labels.push('recentlyStopped')
   if (priorEdit) labels.push('revisit')
-  if (travel(kind) || kind === 'turn') labels.push('visited=' + visited(degrees || 0))
+  if (travel(kind) || degrees !== undefined) labels.push('visited=' + visited(degrees || 0))
   if (degrees) labels.push('rotation=' + degrees)
+  if (action.pitch !== undefined) labels.push('look=' + action.pitch)
   if (target) {
     const [x, y, z] = target.pos
     const a = view.yaw * Math.PI / 180
@@ -185,7 +194,8 @@ function explain(action, decision) {
   const object = target?.name?.replaceAll('_', ' ') ?? 'the target'
   const effect = {
     walk: 'I walked at least 0.6 blocks', jump: 'I jumped at least 0.6 blocks horizontally',
-    swim: 'I moved or rose', turn: 'I saw a different surface after this turn',
+    swim: 'I moved or rose', turn: 'I saw a different kind of surface after ' +
+      (action.pitch === undefined ? 'this turn' : action.pitch > 0 ? 'looking up' : action.pitch < 0 ? 'looking down' : 'looking level'),
     pickup: 'I collected ' + object, mine: 'I saw ' + object + ' change',
     place: 'I saw a response at ' + object, craft: 'I made something with this layout',
     use: 'I saw a response from ' + object, attack: 'I observed a hit'
@@ -238,7 +248,7 @@ export function choose(memory, view, focus = 'balanced') {
   const encounter = attention(view.contact, !!alert)
   let study = !alert && !encounter && focus === 'balanced' ? memory.lab?.active : undefined
   const plan = purpose(memory, view, focus, alert, encounter)
-  const {all, tests, aimed} = candidates(view, memory, recent.at(-1), study, plan)
+  const {all, tests, aimed} = candidates(view, memory, recent.at(-1), study, plan, alert || encounter)
   const focused = all.filter(pool => group(pool[0].action.kind) === focus)
   let pools = focused.length && random(model) < .8 ? focused : all
   if (alert) pools = recoveryOptions(all, recent.at(-1), view)

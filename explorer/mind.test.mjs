@@ -104,6 +104,63 @@ test('when the environment reverses, the same model learns a different control f
   }
 })
 
+test('gaze choices share the turn pool, skip the current stop and leave urgent bearings alone', () => {
+  const memory = newMemory(117)
+  const choices = state => {
+    const turns = new Map()
+    for (let i = 0; i < 250; i++) {
+      const choice = choose(memory, view(state))
+      if (choice.action.kind === 'turn') turns.set(choice.key, choice)
+    }
+    return turns
+  }
+  for (const pitch of [0, 90, -90, 25]) {
+    const turns = choices({pitch})
+    const marked = []
+    for (const [key, angle] of [['turn up', 90], ['turn down', -90], ['turn level', 0]]) {
+      if (pitch === angle) assert.ok(!turns.has(key))
+      else {
+        const choice = turns.get(key)
+        assert.deepEqual(choice.action, {kind: 'turn', pitch: angle})
+        assert.equal(choice.decision.score, 0)
+        marked.push(choice.inputs.join())
+      }
+    }
+    assert.equal(new Set(marked).size, marked.length)
+    assert.ok(turns.has('turn 90°'))
+  }
+  for (const alert of [{damage: 1, bearing: 90}, {air: 5, bearing: 90}, {contact: {source: 'heard', offset: -90, age: 0}}]) {
+    const turns = choices({...alert, pitch: 90})
+    assert.ok(turns.size)
+    for (const {action} of turns.values()) assert.ok(Number.isFinite(action.degrees))
+  }
+})
+
+test('the same model reverses its gaze preference when discoveries move, with no direction bonus', () => {
+  const memory = newMemory(194)
+  // Independent trials begin level. A different anonymous surface is
+  // visible in just one direction. Only the environment changes between runs.
+  for (const pitch of [90, -90, 90]) {
+    let picked = 0, found = 0
+    for (let i = 0; i < 260; i++) {
+      const before = view({pitch: 0})
+      const choice = choose(memory, before)
+      const match = choice.action.pitch === pitch
+      if (i > 150 && !choice.decision.exploring) {
+        picked++
+        if (match) found++
+      }
+      const blocks = match ? [{name: 'anon' + memory.steps, pos: [0, pitch > 0 ? 6 : 2, 0], distance: 2}] : []
+      const after = view({pitch: choice.action.pitch ?? 0, blocks})
+      const row = learn(memory, before, choice, 'test', after)
+      if (choice.action.kind === 'turn') assert.equal(row.effect, match)
+    }
+    assert.ok(picked > 20 && found / picked > .9)
+  }
+  assert.ok(memory.trials['turn up'].effects && memory.trials['turn down'].effects)
+  assert.equal(memory.model.trained, 780)
+})
+
 test('a spin loop near one spot loses novelty and encourages broad experiments', () => {
   const memory = newMemory(17)
   const v = view({wet: true, blocks: [target], inventory: {a: 9}})

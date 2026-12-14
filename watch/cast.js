@@ -1,7 +1,7 @@
 // Dedicated encoder source. Only the spectator scene and synthesized game
 // audio enter this stream. There is no microphone, webcam or desktop capture.
 import { createScene } from './scene.js'
-import { drawHud, loadIcons, respawnNotice, sunriseNotice, contactNotice, choiceLabel, thoughtLine, movementChange } from './hud.js'
+import { drawHud, loadIcons, respawnNotice, sunriseNotice, contactNotice, choiceLabel, thoughtLine, movementChange, gazeLabel } from './hud.js'
 import { makeTrack, synthesize } from './sounds.js'
 
 const W = 1280, H = 720
@@ -107,7 +107,7 @@ function overlay(now) {
     }
     const h = 61 + lines.length * 30, top = H - 32 - h
     box(32, top, 590, h)
-    const action = {turn: 'Looking around', craft: 'Crafting', walk: 'Walking', jump: 'Jumping', swim: 'Swimming',
+    const action = gazeLabel(current) ?? {turn: 'Looking around', craft: 'Crafting', walk: 'Walking', jump: 'Jumping', swim: 'Swimming',
       mine: 'Mining', pickup: 'Collecting', place: 'Placing', use: 'Interacting', attack: 'Facing a creature'}[current.kind]
     const progress = pursuing ? '   /   Working toward my goal' :
       q ? '   /   ' + q.count + ' of ' + q.limit + ' trials' : current.decision ? '   /   ' + choiceLabel(current.decision) : ''

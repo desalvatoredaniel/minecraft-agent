@@ -4,6 +4,14 @@ const width = 900, height = 166
 
 const positive = n => Number.isSafeInteger(n) && n > 0
 
+// Only these exact actions have a public direction. Never echo a journal key.
+export function gazeLabel(step) {
+  if (step.kind !== 'turn') return
+  if (step.key === 'turn up') return 'Looking straight up'
+  if (step.key === 'turn down') return 'Looking straight down'
+  if (step.key === 'turn level') return 'Looking level'
+}
+
 // A free step can still be chosen by the trained model. Keep the action
 // selection method separate from whether a goal is currently active.
 export function choiceLabel(d) {

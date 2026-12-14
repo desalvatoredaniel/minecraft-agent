@@ -14,19 +14,47 @@ const coords = p => p.toArray().map(rounded)
 const nearFirst = (a, b) => a.distance - b.distance
 const contacts = new WeakMap()
 
+// Mineflayer rounds rotations to mouse increments of 0.15 degrees. Snap
+// the three stops so a vertical ray stays in its column even on a boundary.
+function gaze(yaw, angle) {
+  const degrees = angle / rad
+  const pitch = Math.abs(degrees) < .1 ? 0 : Math.abs(degrees) > 89.9 ? Math.sign(degrees) * 90 : rounded(degrees)
+  const vertical = Math.abs(pitch) === 90
+  const s = vertical ? Math.sign(pitch) : Math.sin(pitch * rad)
+  const c = vertical ? 0 : Math.cos(pitch * rad)
+  const sin = Math.sin(yaw), cos = Math.cos(yaw)
+  // Rotate the entire fan with the camera. Adding pitch to each ray's
+  // elevation would fold the edges together at a pole.
+  return {
+    pitch,
+    ray(offset, elevation) {
+      if (vertical && !offset && !elevation) return new Vec3(0, s, 0)
+      const h = Math.cos(elevation * rad), up = Math.sin(elevation * rad)
+      const ahead = h * Math.cos(offset * rad), side = h * Math.sin(offset * rad)
+      const forward = c * ahead - s * up
+      return new Vec3(-sin * forward - cos * side, s * ahead + c * up, -cos * forward + sin * side)
+    },
+    includes(delta) {
+      const forward = -sin * delta.x - cos * delta.z
+      const side = -cos * delta.x + sin * delta.z
+      const ahead = c * forward + s * delta.y
+      const elevation = Math.atan2(c * delta.y - s * forward, Math.hypot(side, ahead)) / rad
+      return Math.abs(Math.atan2(side, ahead)) <= halfWidth * rad &&
+        elevation >= elevations[0] && elevation <= elevations.at(-1)
+    }
+  }
+}
+
 // Some visible attachments have no collision shape, so a collision ray
 // alone cannot find them. Remember the last few confirmed hand contacts.
 // Recheck gaze, reach, occlusion and identity before exposing any of them.
-function attachments(bot, eyes, blocks) {
+function attachments(bot, eyes, blocks, camera) {
   for (const {pos, face, name} of contacts.get(bot) ?? []) {
     if (blocks.has(pos.toString())) continue
     const point = pos.offset(.5, .5, .5).minus(face.scaled(.48))
     const delta = point.minus(eyes)
     const distance = delta.norm()
-    if (!distance || distance > 4) continue
-    const pitch = Math.asin(delta.y / distance) / rad
-    const angle = Math.atan2(-delta.x, -delta.z) - bot.entity.yaw
-    if (Math.cos(angle) < Math.cos(halfWidth * rad) || pitch < elevations[0] || pitch > elevations.at(-1)) continue
+    if (!distance || distance > 4 || !camera.includes(delta)) continue
     const hit = bot.world.raycast(eyes, delta.normalize(), distance)
     if (hit && eyes.distanceTo(hit.intersect) < distance) continue
     const current = bot.blockAt(pos)
@@ -37,14 +65,11 @@ function attachments(bot, eyes, blocks) {
 
 // Sweep a narrow set of rays around the current heading, looking up and down.
 // Only the first collision along each ray enters the observation.
-function visibleBlocks(bot, eyes) {
+function visibleBlocks(bot, eyes, camera) {
   const blocks = new Map()
   for (let offset = -halfWidth; offset <= halfWidth; offset += 12) {
-    const yaw = bot.entity.yaw + offset * rad
     for (const elevation of elevations) {
-      const pitch = elevation * rad
-      const h = Math.cos(pitch)
-      const ray = new Vec3(-Math.sin(yaw) * h, Math.sin(pitch), -Math.cos(yaw) * h)
+      const ray = camera.ray(offset, elevation)
       const hit = bot.world.raycast(eyes, ray, range)
       if (!hit || !normals[hit.face]) continue
       const distance = eyes.distanceTo(hit.intersect)
@@ -56,20 +81,17 @@ function visibleBlocks(bot, eyes) {
       })
     }
   }
-  attachments(bot, eyes, blocks)
+  attachments(bot, eyes, blocks, camera)
   return [...blocks.values()].sort(nearFirst)
 }
 
-function visibleDrops(bot, eyes) {
+function visibleDrops(bot, eyes, camera) {
   const drops = []
   for (const entity of Object.values(bot.entities)) {
     if (entity === bot.entity || !entity.position || entity.isValid === false) continue
     const delta = entity.position.offset(0, 0.125, 0).minus(eyes)
     const distance = delta.norm()
-    if (!distance || distance > range) continue
-    const angle = Math.atan2(-delta.x, -delta.z) - bot.entity.yaw
-    const pitch = Math.asin(delta.y / distance) / rad
-    if (Math.cos(angle) < Math.cos(halfWidth * rad) || pitch < elevations[0] || pitch > elevations.at(-1)) continue
+    if (!distance || distance > range || !camera.includes(delta)) continue
     let item
     // Spawn and item metadata arrive in separate packets.
     try { item = entity.getDroppedItem() } catch { continue }
@@ -82,21 +104,22 @@ function visibleDrops(bot, eyes) {
 }
 
 export function sense(bot) {
-  const { position, eyeHeight, yaw, isInWater } = bot.entity
+  const { position, eyeHeight, yaw, pitch = 0, isInWater } = bot.entity
   // During a world transition the client can briefly have an invalid pose.
   // A ray with NaN coordinates has no finite stopping distance.
-  if (![position?.x, position?.y, position?.z, eyeHeight, yaw].every(Number.isFinite)) {
+  if (![position?.x, position?.y, position?.z, eyeHeight, yaw, pitch].every(Number.isFinite)) {
     throw new Error('Waiting for a valid player position')
   }
   const eyes = position.offset(0, eyeHeight, 0)
+  const camera = gaze(yaw, pitch)
   const encounters = visibleCreatures(bot, eyes)
   const inventory = {}
   for (const { name, count } of bot.inventory.items()) inventory[name] = (inventory[name] ?? 0) + count
   return {
-    pos: coords(position), yaw: rounded((yaw / rad % 360 + 360) % 360) % 360,
+    pos: coords(position), yaw: rounded((yaw / rad % 360 + 360) % 360) % 360, pitch: camera.pitch,
     health: bot.health, wet: Boolean(isInWater), inventory,
     ...(typeof bot.entity.onGround === 'boolean' ? {grounded: bot.entity.onGround} : {}),
-    blocks: visibleBlocks(bot, eyes), drops: visibleDrops(bot, eyes),
+    blocks: visibleBlocks(bot, eyes, camera), drops: visibleDrops(bot, eyes, camera),
     ...(encounters.length ? {creatures: encounters} : {})
   }
 }
@@ -275,6 +298,11 @@ async function attempt(bot, action, interrupted) {
       }
     }
     case 'turn':
+      if (action.pitch !== undefined) {
+        if (degrees !== undefined || ![-90, 0, 90].includes(action.pitch)) return 'Invalid turn'
+        await bot.look(bot.entity.yaw, action.pitch * rad, true)
+        return action.pitch > 0 ? 'Looked straight up' : action.pitch < 0 ? 'Looked straight down' : 'Looked level'
+      }
       if (!Number.isFinite(degrees) || Math.abs(degrees) > 180) return 'Invalid turn'
       await bot.look(bot.entity.yaw + degrees * rad, 0)
       return 'Turned'

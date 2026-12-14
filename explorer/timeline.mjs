@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { objective } from './goals.mjs'
 import { movementFinding } from './mobility.mjs'
+import { gazeLabel } from '../watch/hud.js'
 import { broadcastStatus } from './connection.mjs'
 import { diary } from './reflections.mjs'
 
@@ -21,6 +22,7 @@ const found = s => typeof s === 'string' && s.length <= 145 && (
 const activity = {walk: 'Walking', jump: 'Jumping', turn: 'Looking around', swim: 'Swimming',
   craft: 'Trying a layout', mine: 'Mining', place: 'Placing a block', pickup: 'Collecting an item',
   use: 'Interacting', attack: 'Facing a creature'}
+const activityName = row => gazeLabel(row) ?? activity[row.kind]
 const topics = {survey: 'Exploration', combine: 'Crafting test', surface: 'Surface test', attach: 'Placement test',
   compare: 'Movement test', repeat: 'Repeat test', collect: 'Pickup test', use: 'Interaction'}
 const verdicts = new Set(['Consistent with prediction', 'Contradicted prediction', 'Measured', 'Inconclusive'])
@@ -97,7 +99,7 @@ const outcomes = {
   walk: ['I walked at least 0.6 blocks.', 'I walked less than 0.6 blocks.'],
   jump: ['I jumped at least 0.6 blocks across.', 'I jumped less than 0.6 blocks across.'],
   swim: ['I moved across or rose.', 'I saw little movement.'],
-  turn: ['A different surface came into view.', 'I saw the same kinds of surfaces.'],
+  turn: ['A different kind of surface came into view.', 'I saw no new kind of surface.'],
   mine: ['I saw the target change.', 'I saw no confirmed change to the target.'],
   use: ['I saw a response.', 'I saw no response.'],
   pickup: ['I collected the item.', 'I saw no matching pickup.'],
@@ -122,7 +124,7 @@ function freeThought(row, method) {
   const topic = {model: 'Model pick', random: 'Random trial', weighted: 'Testing uncertainty'}[method]
   let question = ['mine', 'place'].includes(kind) && validEdit(priorEdit, step) ?
     'I tried to reverse my change from step ' + priorEdit.toLocaleString('en-US') + '.' :
-    typeof row.effect === 'boolean' ? outcomes[kind][row.effect ? 0 : 1] : activity[kind]
+    typeof row.effect === 'boolean' ? outcomes[kind][row.effect ? 0 : 1] : activityName(row)
   let evidence = integer(attempts) && integer(effects) && effects <= attempts && attempts < step ?
     attempts ? ' · Effect on ' + effects.toLocaleString('en-US') + ' of ' + attempts.toLocaleString('en-US') +
       ' earlier ' + (attempts === 1 ? 'try' : 'tries') :
@@ -137,7 +139,7 @@ function freeThought(row, method) {
       evidence = ' · My previous six moves spanned ' + span + (span === 1 ? ' block.' : ' blocks.')
     }
   }
-  return {topic, question, verdict: 'Measured', findings: activity[kind] + ' · Step ' + step.toLocaleString('en-US') + evidence}
+  return {topic, question, verdict: 'Measured', findings: activityName(row) + ' · Step ' + step.toLocaleString('en-US') + evidence}
 }
 
 function freeRecord() {
@@ -208,7 +210,7 @@ export function newTimeline(onDawn = undefined) {
     const list = days.get(day)
     const add = (type, name, detail, extra = {}) => list.push({day, tick, step, type, name, detail, ...extra})
     if (fresh) add('sunrise', 'Day ' + day + ' begins', tick > 400 ? 'The first recorded moment of this day.' : 'A new day of exploration begins.')
-    last = {day, tick, step, at: t, action: activity[row.kind]}
+    last = {day, tick, step, at: t, action: activityName(row)}
     thought = null
     goal = publicGoal(row.goal, step)
     const contact = row.decision?.contact
@@ -257,7 +259,7 @@ export function newTimeline(onDawn = undefined) {
         undo.toLocaleString('en-US') + '. This counts as a familiar change.')
     }
     const loss = Number.isFinite(row.damage) ? row.damage : -row.health
-    if (loss > 0 && loss <= 100) add('health', 'Took ' + +loss.toFixed(2) + ' damage', 'Pip was ' + activity[row.kind].toLowerCase() + ' at the time.')
+    if (loss > 0 && loss <= 100) add('health', 'Took ' + +loss.toFixed(2) + ' damage', 'Pip was ' + activityName(row).toLowerCase() + ' at the time.')
     if (row.beforeDamage > 0 && row.beforeDamage <= 100 && Number.isFinite(row.beforeDamage)) {
       add('health', 'Took ' + row.beforeDamage + ' damage', 'Pip was between attempts.')
     }
@@ -324,7 +326,7 @@ export function newTimeline(onDawn = undefined) {
       thought = {question: message, topic: 'Recovery', findings: 'Pip is testing movements while its other experiments are on hold.'}
     } else if (row.unmeasured) {
       thought = {question: 'I stopped before I could measure the result.', topic: 'Interrupted', verdict: 'Inconclusive',
-        findings: activity[row.kind] + ' · Step ' + step.toLocaleString('en-US') + ' · No finding recorded'}
+        findings: activityName(row) + ' · Step ' + step.toLocaleString('en-US') + ' · No finding recorded'}
     } else if (sentence && integer(q.limit) && q.limit >= 1 && q.limit <= 12 && integer(q.count)) {
       thought = {question: sentence, topic: topics[q.family],
         count: Math.min(q.limit, q.count + Number(!!(row.decision?.matching ?? row.decision?.testing))), limit: q.limit}

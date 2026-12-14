@@ -1,5 +1,6 @@
 import path from 'node:path'
 import fs from 'node:fs'
+import { availableParallelism, loadavg } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import mineflayer from 'mineflayer'
@@ -82,10 +83,28 @@ function connect(port, watch) {
 // Let the action model continue to explore throughout a local model request.
 // Only this synchronous handoff can introduce a question into live memory.
 // The pending request owns a copy of the lab and never gets the live weights.
-export function backgroundResearch(prepare = beginStudy, now = Date.now) {
-  let busy = false, ready
+const overloaded = () => loadavg()[0] >= 2 * availableParallelism()
+const noAdviser = async () => undefined
+const adviserRest = 6 * 60 * 1000
+export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoad = overloaded) {
+  let busy = false, ready, sample, restUntil = 0
   return (memory, view, signal) => {
     if (signal.aborted || memory.version !== 2 || memory.lab?.active || busy || warning(memory, view)) return
+    // Keep experiment selection running when the optional language model
+    // competes with the world. Compare elapsed real time with server ticks
+    // over a long enough window to ignore the one-second clock granularity.
+    const at = now()
+    const ticks = (view.day - 1) * 24000 + view.tick
+    if (Number.isSafeInteger(ticks)) {
+      if (!sample || ticks < sample.ticks || at < sample.at) sample = {at, ticks}
+      if (at - sample.at >= 10000) {
+        if ((ticks - sample.ticks) * 50 < (at - sample.at) * .5) restUntil = at + adviserRest
+        sample = {at, ticks}
+      }
+    }
+    // Six minutes lets the five-minute adviser cache expire naturally.
+    const disrupted = memory.recent.slice(-8).filter(row => row.result === 'interrupted').length >= 2
+    if (highLoad() || disrupted) restUntil = at + adviserRest
     const lab = memory.lab ??= {history: []}
     const last = lab.history.at(-1)
     if (ready) {
@@ -100,11 +119,11 @@ export function backgroundResearch(prepare = beginStudy, now = Date.now) {
         return
       }
     }
-    const requested = now(), from = memory.steps
+    const requested = at, from = memory.steps
     const proposal = {version: memory.version, steps: from, model: {start: memory.model.start},
       recent: memory.recent, trials: memory.trials, grids: memory.grids, lab: structuredClone(lab)}
     busy = true
-    prepare(proposal, view, signal).then(() => {
+    prepare(proposal, view, signal, requested < restUntil ? noAdviser : undefined).then(() => {
       if (!signal.aborted) ready = {proposal, from, requested}
       busy = false
     }, () => { busy = false })

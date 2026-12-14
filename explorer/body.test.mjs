@@ -5,6 +5,8 @@ import { createRequire } from 'node:module'
 import { Vec3 } from 'vec3'
 import { perform, sense } from './body.mjs'
 
+const positionOf = ({pos: [x, y, z]}) => new Vec3(x, y, z)
+
 // Exercise the same raycaster as the game client against opaque test shapes.
 function scene() {
   const World = createRequire(import.meta.url)('prismarine-world')('1.16.5')
@@ -115,7 +117,8 @@ test('pickup approaches visible items and refuses a stale target', async () => {
   assert.deepEqual(controls, ['clear', 6])
 })
 
-test('mining empties the hand and only counts a server update at the chosen target', async () => {
+test('mining empties the hand and only counts a server update at the chosen target', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']})
   const { bot, wall } = scene()
   wall(-3, 'a')
   const target = sense(bot).blocks[0]
@@ -131,12 +134,48 @@ test('mining empties the hand and only counts a server update at the chosen targ
     assert.deepEqual(face.toArray(), target.face)
     bot._client.emit('block_change', { location: block.position.offset(0, 1, 0), type: 0 })
   }
-  assert.equal(await perform(bot, action), 'Digging attempted')
+  const result = perform(bot, action)
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(1800)
+  assert.equal(await result, 'Digging attempted')
   bot.dig = async block => bot._client.emit('acknowledge_player_digging', { location: block.position, block: 0 })
   assert.equal(await perform(bot, action), 'Target changed in view')
   bot.dig = async () => { throw Error('Digging aborted') }
   assert.equal(await perform(bot, action), 'Digging stopped')
   assert.deepEqual(bot._client.eventNames(), [])
+})
+
+test('a late server change counts after client prediction and the extra wait yields to injury or refusal', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']})
+  for (const cause of ['late', 'injury', 'refused']) {
+    const {bot, wall} = scene()
+    wall(-3, 'surface')
+    const target = sense(bot).blocks[0]
+    const location = positionOf(target)
+    const events = new EventEmitter()
+    bot.on = events.on.bind(events)
+    bot.off = events.off.bind(events)
+    let hurt = false
+    bot.dig = async () => {
+      bot._client.emit('acknowledge_player_digging', {location, block: 88, status: 0, successful: true})
+      bot._client.emit('block_change', {location})
+    }
+    const digging = perform(bot, {kind: 'mine', target}, () => hurt)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(events.listenerCount('physicsTick'), 1)
+    t.mock.timers.tick(1200)
+    if (cause === 'injury') {
+      hurt = true
+      events.emit('physicsTick')
+    } else if (cause === 'refused') {
+      bot._client.emit('acknowledge_player_digging', {location, block: 88, status: 2, successful: false})
+    } else {
+      bot._client.emit('block_change', {location, type: 0})
+    }
+    assert.equal(await digging, cause === 'late' ? 'Target changed in view' : 'Digging attempted')
+    assert.deepEqual(bot._client.eventNames(), [])
+    assert.deepEqual(events.eventNames(), [])
+  }
 })
 
 test('a slow action can finish past seven seconds, and a watchdog cancellation is distinct from an interruption', async t => {
@@ -156,6 +195,61 @@ test('a slow action can finish past seven seconds, and a watchdog cancellation i
       duration === 8000 ? 'Target changed in view' : 'Digging stopped at time limit')
     assert.deepEqual(bot._client.eventNames(), [])
   }
+})
+
+function station() {
+  const {bot, wall} = scene()
+  wall(-3, 'unknown')
+  const target = sense(bot).blocks[0]
+  const events = new EventEmitter()
+  const menu = {type: 'minecraft:crafting', craftingResultSlot: 0, inventoryStart: 10, inventoryEnd: 46,
+    slots: Array(46).fill(null)}
+  return {target, menu, events, bot: Object.assign(bot, {
+    on: events.on.bind(events), off: events.off.bind(events), currentWindow: null,
+    activateBlock: async () => {}, closeWindow: async opened => {
+      assert.equal(opened, menu)
+      bot.currentWindow = null
+    }
+  })}
+}
+
+test('a delayed grid waits for its loaded slots after the local ticks have passed and closes before the next action', async () => {
+  const {bot, events, target, menu} = station()
+  const click = perform(bot, {kind: 'use', target})
+  await new Promise(resolve => setImmediate(resolve))
+  // A different surface changes, then the requested one updates while a
+  // window is still loading. Neither should end the observation early.
+  const location = positionOf(target)
+  bot._client.emit('block_change', {location: location.offset(0, 1, 0)})
+  await new Promise(resolve => setImmediate(resolve))
+  bot.currentWindow = menu
+  bot._client.emit('block_change', {location})
+  await new Promise(resolve => setImmediate(resolve))
+  events.emit('windowOpen', menu)
+  assert.equal(await click, 'Opened a 3×3 grid')
+  assert.equal(bot.currentWindow, null)
+  assert.deepEqual(events.eventNames(), [])
+  assert.deepEqual(bot._client.eventNames(), [])
+  assert.equal(await perform(bot, {kind: 'turn', degrees: 45}), 'Turned')
+})
+
+test('a blank surface needs an acknowledgement and a missing reply cannot become negative evidence', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']})
+  const {bot, events, target} = station()
+  let sends = 0
+  bot.activateBlock = async () => { sends++ }
+  const first = perform(bot, {kind: 'use', target})
+  await new Promise(resolve => setImmediate(resolve))
+  bot._client.emit('block_change', {location: positionOf(target)})
+  assert.equal(await first, 'No visible response')
+  const missing = assert.rejects(perform(bot, {kind: 'craft', target, grid: Array(9).fill('x')}),
+    /Use response unconfirmed/)
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(4000)
+  await missing
+  assert.equal(sends, 2)
+  assert.deepEqual(events.eventNames(), [])
+  assert.deepEqual(bot._client.eventNames(), [])
 })
 
 test('only a confirmed, in-view, unoccluded attachment remains available to use', async () => {

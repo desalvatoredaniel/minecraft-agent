@@ -116,16 +116,34 @@ async function emptyHand(bot) {
   }
 }
 
+function serverResponse() {
+  /** @type {() => void} */
+  let confirm
+  const response = new Promise(resolve => { confirm = () => resolve(true) })
+  return {confirm, async wait(ms) {
+    let timer
+    try {
+      return await Promise.race([response, new Promise(resolve => {
+        timer = setTimeout(() => resolve(false), ms)
+      })])
+    } finally { clearTimeout(timer) }
+  }}
+}
+
 async function mine(bot, block, face, interrupted) {
   const skipped = await emptyHand(bot)
   if (skipped) return skipped
   if (interrupted()) return 'Digging stopped'
   // Mineflayer predicts an empty cell on its own dig timer. Count only a
   // server update for this exact target as evidence that it changed.
+  const response = serverResponse()
   let changed = false
-  const record = ({ location, type, block: state }) => {
-    if (block.position.equals(location)) changed = (type ?? state) !== block.stateId
+  const record = ({location, type, block: state, successful}) => {
+    if (!block.position.equals(location) || !Number.isSafeInteger(type ?? state)) return
+    changed = (type ?? state) !== block.stateId
+    if (changed || successful === false) response.confirm()
   }
+  const recover = () => { if (interrupted()) response.confirm() }
   bot._client.on('block_change', record)
   bot._client.on('acknowledge_player_digging', record)
   // A single ceiling for every surface. Allow slow actions to finish while
@@ -134,11 +152,18 @@ async function mine(bot, block, face, interrupted) {
   let expired = false
   const timer = setTimeout(() => {
     expired = true
+    response.confirm()
     bot.stopDigging()
   }, 12000)
   try {
     await bot.dig(block, false, face)
     await bot.waitForTicks(6)
+    // The local prediction can finish well before the change packet.
+    // Only wait on an unresolved surface, within the existing deadline.
+    if (!changed && !expired && !interrupted()) {
+      bot.on?.('physicsTick', recover)
+      await response.wait(1800)
+    }
     return changed ? 'Target changed in view' : 'Digging attempted'
   } catch (error) {
     if (/Digging aborted|dig time .*Infinity/.test(error.message)) {
@@ -147,6 +172,7 @@ async function mine(bot, block, face, interrupted) {
     throw error
   } finally {
     clearTimeout(timer)
+    bot.off?.('physicsTick', recover)
     bot._client.off('block_change', record)
     bot._client.off('acknowledge_player_digging', record)
   }
@@ -184,11 +210,22 @@ async function use(bot, block, face, grid, interrupted) {
   if (skipped) return skipped
   if (interrupted()) return 'Use stopped to recover'
   let opened = bot.currentWindow
-  const observe = menu => { opened = menu }
+  // On this server a right click returns block changes even for an inert
+  // surface. A menu can arrive before its slots. Local physics ticks alone
+  // are not evidence that the server processed this click.
+  const response = serverResponse()
+  const observe = menu => { opened = menu; response.confirm() }
+  const acknowledge = ({location}) => {
+    if (!bot.currentWindow && block.position.equals(location)) response.confirm()
+  }
   bot.on('windowOpen', observe)
   try {
     await bot.activateBlock(block, face)
+    bot._client.on('block_change', acknowledge)
     await bot.waitForTicks(6)
+    // An uncertain click must be interrupted, never retried or learned
+    // as a failure. The outer action deadline also bounds this wait.
+    if (!await response.wait(4000)) throw Error('Use response unconfirmed')
     if (bot.currentWindow && bot.currentWindow !== opened) throw Error('Window contents unconfirmed')
     if (!opened || opened !== bot.currentWindow) {
       if (grid) return 'Grid no longer available'
@@ -199,6 +236,7 @@ async function use(bot, block, face, grid, interrupted) {
     if (!grid) return 'Opened a 3×3 grid'
     return await tryGrid(bot, grid, opened, interrupted)
   } finally {
+    bot._client.off('block_change', acknowledge)
     bot.off('windowOpen', observe)
     if (opened && bot.currentWindow === opened && !opened.selectedItem) await bot.closeWindow(opened)
   }

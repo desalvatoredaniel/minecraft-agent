@@ -206,6 +206,42 @@ test('the action model keeps playing while one language request runs and starts 
   assert.match(read('Questions'), /What can I find here/)
 })
 
+test('a slow world or an overloaded host can keep testing ideas without the adviser and resume it after recovery', async () => {
+  for (const cause of ['host', 'world', 'reconnects']) {
+    const memory = newMemory(37)
+    const signal = new AbortController().signal
+    const view = {day: 1, tick: 23900, health: 20, wet: false, inventory: {}, blocks: [], drops: []}
+    const trials = []
+    let at = 0, busy = false
+    const research = backgroundResearch(async (proposal, state, signal, adviser) => {
+      trials.push(adviser ? 'sampler' : 'adviser')
+      if (adviser) await beginStudy(proposal, state, signal, adviser)
+    }, () => at, () => busy)
+    const advance = async (ms, ticks) => {
+      at += ms
+      view.tick += ticks
+      view.day += Math.floor(view.tick / 24000)
+      view.tick %= 24000
+      research(memory, view, signal)
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    await advance(0, 0)
+    await advance(10000, 200) // A normal day boundary.
+    busy = cause === 'host'
+    if (cause === 'reconnects') memory.recent = [{result: 'interrupted'}, {result: 'interrupted'}]
+    await advance(12000, cause === 'world' ? 40 : 240)
+    busy = false
+    memory.recent = []
+    await advance(1000, 20)
+    assert.equal(memory.lab.active.source, 'Local sampler')
+    assert.equal(memory.model.trained, 0)
+    delete memory.lab.active
+    await advance(180000, 3600)
+    await advance(181000, 3620)
+    assert.deepEqual(trials, ['adviser', 'adviser', 'sampler', 'sampler', 'adviser'])
+  }
+})
+
 test('a stale proposal never steers Pip after the item is gone, a stop, or an extended pause', async () => {
   for (const reason of ['spent', 'stopped', 'old']) {
     let now = 5, attempts = 0

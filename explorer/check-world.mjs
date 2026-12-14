@@ -7,8 +7,10 @@ import net from 'node:net'
 import { spawn } from 'node:child_process'
 import readline from 'node:readline'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import mineflayer from 'mineflayer'
+import { Vec3 } from 'vec3'
 import { trackAdventure, awardSurvival } from './adventure.mjs'
 import { newSafety } from './survival.mjs'
 import { newMemory, choose, learn } from './mind.mjs'
@@ -36,15 +38,24 @@ fs.writeFileSync(path.join(cwd, 'server.properties'), [
 ].join('\n'))
 const jdk = process.env.MC_JAVA_HOME || '/opt/homebrew/opt/openjdk@17'
 const java = fs.existsSync(jdk) ? path.join(jdk, 'bin/java') : 'java'
-const server = spawn(java, ['-Xms256M', '-Xmx1G', '-jar', path.join(home, 'server.jar'), 'nogui'], {cwd})
+const server = spawn(java, ['-Xms128M', '-Xmx768M', '-XX:ActiveProcessorCount=2', '-jar', path.join(home, 'server.jar'), 'nogui'], {cwd})
 const exit = once(server, 'close')
 server.stderr.resume()
 server.stdin.on('error', () => {})
 const send = line => server.stdin.write(line + '\n')
+// Confirm the server actually supplied the fixture before testing the
+// agent's observations. Never wait for the policy's answer to turn true.
+async function fixture(description, check) {
+  const end = performance.now() + 10000
+  while (!check()) {
+    assert.ok(performance.now() < end, 'Missing server update for ' + description)
+    await delay(30)
+  }
+}
 const lines = readline.createInterface({input: server.stdout})
 let bot
 const overnight = process.argv.includes('--night')
-const limit = setTimeout(() => server.kill('SIGTERM'), overnight ? 820000 : 120000)
+const limit = setTimeout(() => server.kill('SIGTERM'), overnight ? 900000 : 180000)
 try {
   await new Promise((resolve, reject) => {
     lines.on('line', line => {
@@ -63,14 +74,27 @@ try {
     bot.once('error', reject)
   })
   await bot.waitForChunksToLoad()
+  const block = (y, z) => bot.blockAt(new Vec3(0, y, z))?.name
+  const zombie = z => Object.values(bot.entities).find(e => e.name === 'zombie' && e.isValid &&
+    e.position.distanceTo(new Vec3(.5, 150, z)) < .1)
+  const holding = (name, n) => bot.inventory.items().some(item => item.name === name && item.count >= n)
   send('tp ObserverTest 0.5 150 0.5 180 0')
   send('give ObserverTest wheat 9')
-  await bot.waitForTicks(15)
+  await fixture('crafting station and inventory', () => bot.entity.position.distanceTo(new Vec3(.5, 150, .5)) < .1 &&
+    block(150, -2) === 'crafting_table' && holding('wheat', 9))
   await bot.look(0, 0, true)
   const target = sense(bot).blocks.find(b => b.name === 'crafting_table')
   assert.ok(target, 'visible fixture')
   console.log('Client difficulty', bot.game.difficulty)
-  assert.equal(await perform(bot, {kind: 'use', target}), 'Opened a 3×3 grid')
+  // Make the client's settling delay elapse before the server can answer.
+  // Both a real window and an inert surface must still be classified.
+  async function useWithoutDelay(target) {
+    const wait = bot.waitForTicks
+    bot.waitForTicks = ticks => ticks === 6 ? Promise.resolve() : wait.call(bot, ticks)
+    try { return await perform(bot, {kind: 'use', target}) }
+    finally { bot.waitForTicks = wait }
+  }
+  assert.equal(await useWithoutDelay(target), 'Opened a 3×3 grid')
   assert.equal(bot.currentWindow, null)
   assert.equal(sense(bot).inventory.wheat, 9)
   const miss = ['wheat', null, null, null, 'wheat', null, null, null, 'wheat']
@@ -85,10 +109,13 @@ try {
   console.log('PASS empty-hand use, menu loaded, 3×3 miss restored stock, 3×3 success confirmed')
   send('setblock 0 150 -2 stone')
   send('give ObserverTest oak_button 1')
-  await bot.waitForTicks(10)
+  await fixture('attachment and support', () => block(150, -2) === 'stone' && holding('oak_button', 1))
   await bot.look(0, 0, true)
   const support = sense(bot).blocks.find(b => b.name === 'stone' && b.pos[1] === 150)
   assert.ok(support)
+  assert.equal(await useWithoutDelay(support), 'No visible response')
+  assert.equal(bot.currentWindow, null)
+  console.log('PASS server-confirmed grid and inert surface with no local settling delay')
   const edits = newMemory(331)
   const edit = async action => {
     const before = sense(bot)
@@ -123,11 +150,13 @@ try {
   send('setblock 0 150 -1 air')
   send('setblock 0 150 -2 air')
   send('summon zombie 0.5 150 -1.5 {NoAI:1b,Health:1.0f,PersistenceRequired:1b}')
-  await bot.waitForTicks(12)
-  const entity = Object.values(bot.entities).find(e => e.name === 'zombie')
+  await fixture('close target', () => zombie(-1.5))
+  const entity = zombie(-1.5)
   assert.ok(entity, 'live adversary in fixture')
+  const baseline = once(bot._client, 'statistics', {signal: AbortSignal.timeout(10000)})
   const tracker = trackAdventure(bot)
-  await bot.waitForTicks(6)
+  await baseline
+  const initialAge = bot.time.age
   const memory = newMemory(316)
   memory.survival = newSafety()
   const before = tracker.read()
@@ -143,7 +172,8 @@ try {
   }
   for (let i = 0; i < 3 && entity.isValid; i++) {
     const result = await perform(bot, {kind: 'attack', target: sight})
-    if (!result.startsWith('Creature ')) continue
+    console.log('Isolated contact', i + 1, result)
+    if (!['Creature took a hit', 'Creature fell after contact'].includes(result)) continue
     const inputs = encode('attack', [])
     const step = ++memory.steps
     train(memory.model, inputs, {step, reward: 0, effect: true, gain: false})
@@ -152,8 +182,15 @@ try {
     if (result === 'Creature fell after contact') break
   }
   bot.attack = attack
+  assert.ok(memory.steps > 0, 'no observed contact in fixture')
   assert.equal(memory.survival.kills, undefined)
-  await bot.waitForTicks(340)
+  // The tracker requests statistics on the server clock. Physics ticks
+  // advance locally and can run ahead of the next response under load.
+  const signal = AbortSignal.timeout(45000)
+  for (let replies = 0; replies < 2 && !tracker.read().counters?.zombie; replies++) {
+    await once(bot._client, 'statistics', {signal})
+    console.log('Statistics received after', bot.time.age - initialAge, 'server ticks')
+  }
   const stats = tracker.read()
   const entry = {step: ++memory.steps, kind: 'walk'}
   awardSurvival(memory, before, entry, stats)
@@ -170,7 +207,8 @@ try {
   send('fill -1 150 -11 1 150 -11 stone')
   send('fill -1 151 -11 1 151 -11 oak_slab[type=bottom]')
   send('summon zombie 0.5 150 -13.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}')
-  await bot.waitForTicks(12)
+  await fixture('low wall and distant target', () => block(150, -11) === 'stone' &&
+    block(151, -11) === 'oak_slab' && block(149, -14) === 'stone' && zombie(-13.5))
   await bot.look(0, 0, true)
   const perception = trackCreatures(bot)
   const eyes = () => {
@@ -189,14 +227,18 @@ try {
   assert.ok(Math.abs(lost.contact.offset) >= 178)
   assert.ok(attention(lost.contact, true))
   send('fill -1 151 -11 1 152 -11 stone')
-  await bot.waitForTicks(5)
+  await fixture('high wall', () => block(151, -11) === 'stone' && block(152, -11) === 'stone')
   await bot.look(0, 0, true)
   assert.equal(eyes().creatures, undefined)
   perception.close()
   const fresh = trackCreatures(bot)
   assert.equal(fresh.read(), undefined)
+  let played = false
+  const heardSound = name => { if (/zombie[._]ambient/.test(name)) played = true }
+  bot.on('soundEffectHeard', heardSound)
   send('playsound minecraft:entity.zombie.ambient hostile ObserverTest 0.5 150 6.5 1 1')
-  await bot.waitForTicks(6)
+  await fixture('sound behind the player', () => played)
+  bot.off('soundEffectHeard', heardSound)
   const heard = fresh.read()
   assert.equal(heard?.source, 'heard')
   assert.ok(Math.abs(heard.offset) >= 178)
@@ -204,7 +246,7 @@ try {
   console.log('PASS real sound from behind has direction only')
   send('fill -1 150 -11 1 152 -11 air')
   send('tp @e[type=zombie,limit=1,sort=nearest] 0.5 150 -5.5')
-  await bot.waitForTicks(12)
+  await fixture('moved target', () => block(150, -11) === 'air' && zombie(-5.5))
   const close = sense(bot)
   const cue = fresh.read(close.creatures)
   assert.equal(cue?.source, 'sight')
@@ -220,12 +262,12 @@ try {
     // dawn. No further changes to the clock and no data from Pip's vault.
     send('time set 12800')
     send('gamerule doDaylightCycle true')
-    await bot.waitForTicks(45)
+    await fixture('evening', () => bot.time.timeOfDay >= 12800 && bot.time.timeOfDay < 13000 && bot.time.doDaylightCycle)
     assert.ok(bot.time.timeOfDay < 13000 && bot.time.doDaylightCycle)
     const night = trackAdventure(bot)
     const learner = newMemory(19)
     const view = (consume = false) => ({...sense(bot), ...night.read(consume), day: bot.time.day + 1, tick: bot.time.timeOfDay})
-    const waitForTime = async () => once(bot, 'time', {signal: AbortSignal.timeout(10000)})
+    const waitForTime = async () => once(bot, 'time', {signal: AbortSignal.timeout(60000)})
     const day = bot.time.day + 1
     while (bot.time.timeOfDay < 13000) await waitForTime()
     assert.equal(night.read().nightStarted, day)

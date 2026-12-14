@@ -229,6 +229,33 @@ test('existing reviews gain measured retest links without asking either model to
   assert.match(f.text('Briefs/Day 00002'), /Step 3.+Step 101.+Step 103.+At least one matched/)
 })
 
+test('a changed first-day record invalidates a cached comparison on the following day without discarding measured moves', async t => {
+  const f = fixture(t)
+  const lines = d => fs.readFileSync(f.events(d), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  const save = (day, rows) => f.write(f.events(day), rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+  const read = () => JSON.parse(gunzipSync(fs.readFileSync(path.join(f.runs, 'sunrise', 'Day 00002.json.gz'))).toString()).data.summary
+  const next = lines(2)
+  const study = {start: 102, source: 'Day 1 review', origin: 2, expect: true, family: 'repeat'}
+  next[1].data.study = next[3].data.study = study
+  next[3].data.conclusion = {start: 102, steps: [102, 104], verdict: 'Consistent with prediction'}
+  save(2, next)
+  await consolidate(f.root, signal, async (model, options) => model.endsWith('8b') ? [options[0]] : options, false)
+  const before = read()
+  assert.equal(before.retest.origin, 2)
+  const old = lines(1)
+  old[1].data.result = 'Digging stopped'
+  old[1].data.effect = false
+  save(1, old)
+  const corrected = await consolidate(f.root, signal, null, false)
+  assert.equal(corrected.reviewed, true)
+  assert.equal(corrected.built, 1)
+  assert.equal(read().retest, undefined)
+  assert.equal(read().experiments, 0)
+  assert.deepEqual(read().groups, before.groups)
+  assert.doesNotMatch(f.text('Briefs/Day 00002'), /I repeated/)
+  assert.equal((await consolidate(f.root, signal, null, false)).built, 0)
+})
+
 test('short-term memory separates the suggested check from a different trial and refreshes immediately on its result', async t => {
   const f = fixture(t)
   await consolidate(f.root, signal, async (model, options) => model.endsWith('8b') ? [options.find(o => o.origin === 199)] : options)

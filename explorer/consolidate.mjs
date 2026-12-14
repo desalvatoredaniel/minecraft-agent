@@ -11,7 +11,7 @@ const home = path.resolve(import.meta.dirname, '..')
 const vaultPath = root => path.join(root, 'Minecraft Field Notes/First Contact')
 const cachePath = root => path.join(root, 'runs/explorer/sunrise')
 const positive = n => Number.isSafeInteger(n) && n > 0
-const revision = 3 // Recount completed observations without stopped actions.
+const revision = 4 // Exclude a stopped origin even when its later trials finished.
 
 function checkpoint(root) {
   const fence = String.fromCharCode(96).repeat(3)
@@ -24,14 +24,14 @@ function checkpoint(root) {
     last: m.calendar.recent.at(-1), step: m.steps}
 }
 
-export function recordedDay(file, day) {
+export function recordedDay(file, day, previousStops = new Set()) {
   const rows = []
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     if (!line.includes('"type":"end"')) continue
     const event = JSON.parse(line)
     if (event.type === 'end') rows.push(event.data)
   }
-  return measure(day, rows)
+  return measure(day, rows, previousStops)
 }
 
 function readCache(file, day) {
@@ -80,6 +80,8 @@ export async function consolidate(root, signal, consult = ask, archive = true) {
     const days = fs.readdirSync(recording).map(s => Number(/^Day (\d+)$/.exec(s)?.[1]))
       .filter(n => positive(n) && n < state.today).sort((a, b) => a - b)
     const history = new Map()
+    const previousStops = new Set()
+    let exclusions = ''
     const recent = [], briefs = [], receipts = []
     let latest, through = 0
     // A bad recording must not replace a good comparison with a partial
@@ -97,17 +99,19 @@ export async function consolidate(root, signal, consult = ask, archive = true) {
       const fits = s => s.first === expected && s.last < state.first &&
         (!newest || s.last === state.last.last && s.last + 1 === state.first)
       const info = fs.statSync(file)
-      const stamp = [info.size, info.mtimeMs, state.start].join('/')
+      const stamp = [info.size, info.mtimeMs, state.start, exclusions].join('/')
       let record = readCache(saved, day)
       if (record?.stamp !== stamp || record.revision !== revision) {
         let summary
-        try { summary = recordedDay(file, day) }
+        try { summary = recordedDay(file, day, previousStops) }
         catch { return gap() }
         if (!fits(summary)) return gap()
-        // A restored recording may have a different modification time.
-        // Reuse the original decision if every measurement still agrees.
-        const comparable = record?.revision ? summary : {...summary, retest: undefined}
-        if (record && JSON.stringify(comparable) === JSON.stringify(record.summary)) {
+        // A corrected comparison changes the prose, not the completed
+        // trials. Preserve the original adviser choice when its measured
+        // groups still agree and its proposed origin remains valid.
+        if (record && !summary.stopped?.includes(record.selection.origin) &&
+            record.summary.first === summary.first && record.summary.last === summary.last &&
+            JSON.stringify(summary.groups) === JSON.stringify(record.summary.groups)) {
           record = {...record, revision, stamp, summary}
         } else {
           const pending = newest ? state.pending : []
@@ -122,6 +126,10 @@ export async function consolidate(root, signal, consult = ask, archive = true) {
       }
       const {summary, selection, retrospective} = record
       if (!fits(summary)) return gap()
+      if (summary.stopped?.length) {
+        for (const step of summary.stopped) previousStops.add(step)
+        exclusions = digest(exclusions + '/' + summary.stopped.join(','))
+      }
       briefs.push({name, text: dailyText(summary, selection, history, retrospective)})
       remember(history, summary)
       recent.push(day)

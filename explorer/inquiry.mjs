@@ -79,6 +79,11 @@ export function applyRuns(memory, prior) {
     if (calendar.today) calendar.today.candidates = (calendar.today.candidates ?? []).filter(valid)
   }
   for (const q of [...memory.lab?.history ?? [], memory.lab?.active]) {
+    if (q?.origin && prior.invalid.has(q.origin)) {
+      if (!q.finished) { delete memory.lab.active; continue }
+      q.verdict = 'Inconclusive'
+      q.measurements = 'The original action stopped, so I cannot compare these results.'
+    }
     if (q?.trials?.some(t => prior.invalid.has(t.step))) {
       q.trials = q.trials.filter(t => !prior.invalid.has(t.step))
       if (q.finished) {

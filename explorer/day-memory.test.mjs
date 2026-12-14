@@ -74,6 +74,17 @@ test('a brief links the actual retest, excluding off-topic steps, invalid citati
   }
 })
 
+test('a stopped step inside a later conclusion never creates a surprise or a queued follow-up', () => {
+  const summary = measure(1, [{...row(1, 1, 'mine', false), result: 'Digging stopped'}, row(1, 2),
+    {...row(1, 3), conclusion: {verdict: 'Contradicted prediction', steps: [1, 2, 3]}}])
+  assert.deepEqual(summary.stopped, [1])
+  assert.equal(summary.experiments, 0)
+  assert.equal(summary.surprises, 0)
+  assert.equal(summary.groups[0].attempts, 2)
+  const options = candidates(summary, new Map(), [{key: summary.groups[0].key, origin: 1}])
+  assert.ok(options.every(o => !o.origin))
+})
+
 test('a movement brief explains the same threshold the learner actually measured', () => {
   const m = newMemory(8)
   const view = {day: 1, tick: 10, blocks: [], drops: [], pos: [0, 3, 0], inventory: {}, wet: false, yaw: 0, health: 20}

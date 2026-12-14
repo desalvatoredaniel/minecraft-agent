@@ -29,9 +29,11 @@ function retest(rows, first, end) {
     matched: result.verdict === 'Consistent with prediction'}
 }
 
-export function measure(day, rows) {
+export function measure(day, rows, previousStops = new Set()) {
   if (!positive(day) || !rows.length) throw Error('Empty day')
   const groups = new Map()
+  const stopped = new Set()
+  const unknown = step => stopped.has(step) || previousStops.has(step)
   const first = rows[0].step
   const summary = {day, first, last: first - 1, partial: !total(rows[0].tick) || rows[0].tick > 400,
     total: 0, interrupted: 0, deaths: 0, discoveries: 0, experiments: 0, surprises: 0, gains: [], retest: undefined}
@@ -40,9 +42,16 @@ export function measure(day, rows) {
     summary.last = r.step
     summary.total++
     if (r.result === 'death') summary.deaths++
-    if (r.interrupted || r.unmeasured || unfinished(r.result)) { summary.interrupted++; continue }
+    if (r.interrupted || r.unmeasured || unfinished(r.result)) {
+      stopped.add(r.step)
+      summary.interrupted++
+      continue
+    }
     summary.discoveries += Array.isArray(r.first) ? r.first.length : 0
-    if (r.conclusion && r.conclusion.verdict !== 'Inconclusive') {
+    // A finished pair may have been compared with a stopped original.
+    // Keep the completed actions but drop the unsupported comparison.
+    if (r.conclusion && r.conclusion.verdict !== 'Inconclusive' && !unknown(r.study?.origin) &&
+        !(Array.isArray(r.conclusion.steps) && r.conclusion.steps.some(unknown))) {
       summary.experiments++
       if (r.conclusion.verdict === 'Contradicted prediction') summary.surprises++
       if (!summary.retest) summary.retest = retest(rows, first, r)
@@ -71,7 +80,7 @@ export function measure(day, rows) {
     group.discoveries += Number(!!(r.newGrid || r.first?.length))
     groups.set(r.key, group)
   }
-  return {...summary, groups: [...groups.values()]}
+  return {...summary, groups: [...groups.values()], ...(stopped.size ? {stopped: [...stopped]} : {})}
 }
 
 // A day, not a single repeat, is the unit of recurrence. Preserve a
@@ -114,7 +123,7 @@ export function patterns(history, limit = 12) {
 // Include the exact feasible candidates already prepared by the daily
 // review. A selection can only reorder these candidates, never add one.
 export function candidates(summary, history, pending = []) {
-  const offers = new Map(pending.filter(p => p.available !== false && positive(p.origin) && p.origin >= summary.first &&
+  const offers = new Map(pending.filter(p => p.available !== false && positive(p.origin) && !summary.stopped?.includes(p.origin) && p.origin >= summary.first &&
     p.origin <= summary.last && validKey(p.key)).map(p => [p.key, p.origin]))
   const rows = summary.groups.map(r => ({...r, prior: history.get(r.key), origin: offers.get(r.key)}))
   const score = r => priority(r) + Number(!!r.prior &&

@@ -150,6 +150,14 @@ export function recordDay(memory, row) {
   } else aims.active = row.goal.question
 }
 
+// Allow the background worker time to compare yesterday with older trials.
+// Play, safety and training continue. Fall back after 40 actual choices.
+export function awaitingReview(memory) {
+  const latest = memory.calendar?.recent?.at(-1)
+  return !!(latest && memory.dayMemory && memory.calendar.pending.length &&
+    memory.dayMemory.day !== latest.day && memory.steps - latest.last < 40)
+}
+
 // Only called at action boundaries. The next checkpoint commits review,
 // learned weights and the first new-day action together.
 export function sunrise(memory, view, focus = 'balanced') {
@@ -162,8 +170,12 @@ export function sunrise(memory, view, focus = 'balanced') {
   }
   const review = calendar.recent.at(-1)
   if (!review || !calendar.pending.length || memory.lab?.active || warning(memory, view) ||
-      focus !== 'balanced' || memory.steps - review.last > 150) return
-  for (const row of calendar.pending) {
+      focus !== 'balanced' || memory.steps - review.last > 150 || awaitingReview(memory)) return
+  const advice = memory.dayMemory
+  const suggested = advice?.day === review.day && advice.reviewed && advice.last === review.last &&
+    calendar.pending.find(r => r.origin === advice.origin && r.key === advice.key)
+  const ordered = suggested ? [suggested, ...calendar.pending.filter(r => r !== suggested)] : calendar.pending
+  for (const row of ordered) {
     const q = {...row, family: 'repeat', source: 'Day ' + review.day + ' review', start: memory.steps + 1,
       limit: 2, trials: [], offTopic: 0, expect: true, prediction: 'I observe the same result again',
       test: 'Repeat ' + readable(row.key) + ' from step ' + row.origin,
@@ -172,6 +184,7 @@ export function sunrise(memory, view, focus = 'balanced') {
     const lab = memory.lab ??= {history: []}
     lab.active = q
     review.followUp = {question: q.question, origin: q.origin, start: q.start, prior: q.prior, key: q.key}
+    if (row === suggested) review.followUp.reviewed = true
     calendar.pending = []
     return
   }
@@ -274,6 +287,7 @@ export function reviewText(book) {
   }
   const follow = book.followUp
   if (follow) {
+    if (follow.reviewed) lines.push('Qwen3 8B selected this follow-up from my recorded trials at sunrise.', '')
     lines.push('**' + follow.question + '**', '',
       'Earlier evidence at ' + link(follow.origin) + '. I began testing again at ' + link(follow.start) + '.')
     if (follow.key) lines.push('', 'When I tried **' + readable(follow.key) + '** at ' + link(follow.origin) + ', I ' +

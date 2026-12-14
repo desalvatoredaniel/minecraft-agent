@@ -1,0 +1,206 @@
+// Compress outcomes, never prompts, into counts with references to real steps.
+// Neither adviser has access to the journal text, names, actions or weights.
+export const sorter = 'qwen3:1.7b'
+export const reviewer = 'qwen3:8b'
+const controls = new Set(['walk', 'jump', 'turn', 'swim', 'mine', 'place', 'pickup', 'use', 'attack', 'craft'])
+const positive = n => Number.isSafeInteger(n) && n > 0
+const total = n => Number.isSafeInteger(n) && n >= 0
+const validKey = key => typeof key === 'string' && key.length <= 600 &&
+  controls.has(key.split(' ')[0]) && /^[a-z0-9 _·°,.[\]-]+$/.test(key)
+const harm = r => r.result === 'death' || r.damage > 0 || r.beforeDamage > 0 || r.health < 0
+
+export function measure(day, rows) {
+  if (!positive(day) || !rows.length) throw Error('Empty day')
+  const groups = new Map()
+  const first = rows[0].step
+  const summary = {day, first, last: first - 1, partial: !total(rows[0].tick) || rows[0].tick > 400,
+    total: 0, interrupted: 0, deaths: 0, discoveries: 0, experiments: 0, surprises: 0, gains: []}
+  for (const r of rows) {
+    if (r.day !== day || !positive(r.step) || r.step !== summary.last + 1) throw Error('Incomplete step sequence')
+    summary.last = r.step
+    summary.total++
+    if (r.result === 'death') summary.deaths++
+    if (r.interrupted) { summary.interrupted++; continue }
+    summary.discoveries += Array.isArray(r.first) ? r.first.length : 0
+    if (r.conclusion && r.conclusion.verdict !== 'Inconclusive') {
+      summary.experiments++
+      if (r.conclusion.verdict === 'Contradicted prediction') summary.surprises++
+    }
+    if (!validKey(r.key) || !r.key.startsWith(r.kind + ' ') || typeof r.effect !== 'boolean') continue
+    // Keep rare measured gains visible even when more common trials
+    // receive the advisers' attention. An inventory delta is not a cause.
+    if (r.effect && r.decision?.effects === 0 && Array.isArray(r.changes)) {
+      const gain = r.changes.find(x => typeof x === 'string' && /^\+[1-9]\d? [a-z][a-z0-9_]{0,63}$/.test(x))
+      if (gain && !summary.gains.some(g => g.gain === gain)) {
+        summary.gains.push({step: r.step, gain, key: r.key, goal: !!r.goal?.success})
+        summary.gains.sort((a, b) => +b.goal - +a.goal || a.step - b.step)
+        summary.gains.length = Math.min(2, summary.gains.length)
+      }
+    }
+    const group = groups.get(r.key) ?? {key: r.key, attempts: 0, effects: 0, hurt: 0,
+      first: r.step, last: r.step, surprises: 0, discoveries: 0}
+    group.attempts++
+    group.effects += Number(r.effect)
+    group.hurt += Number(harm(r))
+    group.last = r.step
+    if (r.effect) group.hit = r.step
+    else group.miss = r.step
+    const predicted = r.decision?.prediction?.effect
+    if (Number.isFinite(predicted) && Math.abs(predicted - Number(r.effect)) >= .65) group.surprises++
+    group.discoveries += Number(!!(r.newGrid || r.first?.length))
+    groups.set(r.key, group)
+  }
+  return {...summary, groups: [...groups.values()]}
+}
+
+// A day, not a single repeat, is the unit of recurrence. Preserve a
+// counterexample as readily as an effect. Never add an old day twice.
+export function remember(history, summary) {
+  for (const row of summary.groups) {
+    const old = history.get(row.key)
+    if (old && old.day >= summary.day) continue
+    const combined = {key: row.key, first: old?.first ?? row.first, since: old?.since ?? summary.day,
+      day: summary.day, last: row.last, days: (old?.days ?? 0) + 1, hit: row.hit ?? old?.hit, miss: row.miss ?? old?.miss,
+      attempts: (old?.attempts ?? 0) + row.attempts, effects: (old?.effects ?? 0) + row.effects,
+      hurt: (old?.hurt ?? 0) + row.hurt, surprises: (old?.surprises ?? 0) + row.surprises,
+      discoveries: (old?.discoveries ?? 0) + row.discoveries}
+    history.set(row.key, combined)
+  }
+}
+
+const mixed = r => r.effects > 0 && r.effects < r.attempts
+const priority = r => 3 * Number(!!r.discoveries) + 2 * Number(mixed(r)) +
+  2 * Number(!!r.surprises) + Number(!!r.hurt) + 1 / Math.sqrt(r.attempts)
+const verb = key => key.split(' ')[0]
+function varied(rows, limit) {
+  const selected = []
+  const kinds = new Set()
+  for (const r of rows) {
+    const kind = verb(r.key)
+    if (!kinds.has(kind)) { selected.push(r); kinds.add(kind) }
+    if (selected.length === limit) break
+  }
+  for (const r of rows) if (selected.length < limit && !selected.includes(r)) selected.push(r)
+  return selected
+}
+
+export function patterns(history, limit = 12) {
+  const recurring = [...history.values()].filter(r => r.days >= 2)
+  recurring.sort((a, b) => priority(b) - priority(a) || b.last - a.last)
+  return varied(recurring, limit)
+}
+
+// Include the exact feasible candidates already prepared by the daily
+// review. A selection can only reorder these candidates, never add one.
+export function candidates(summary, history, pending = []) {
+  const offers = new Map(pending.filter(p => positive(p.origin) && p.origin >= summary.first &&
+    p.origin <= summary.last && validKey(p.key)).map(p => [p.key, p.origin]))
+  const rows = summary.groups.map(r => ({...r, prior: history.get(r.key), origin: offers.get(r.key)}))
+  const score = r => priority(r) + Number(!!r.prior &&
+    (r.effects > 0) !== (r.prior.effects > 0)) * 2
+  rows.sort((a, b) => score(b) - score(a) || b.last - a.last)
+  const ready = rows.filter(r => r.origin)
+  const others = varied(rows.filter(r => !r.origin), Math.max(0, 12 - ready.length))
+  return [...ready, ...others].slice(0, 12).map((r, i) => ({...r, id: String.fromCharCode(65 + i)}))
+}
+
+const counts = r => ({tries: r.attempts, effects: r.effects, hurt: r.hurt})
+export function reviewRequest(model, options) {
+  const sort = model === sorter
+  if (!sort && model !== reviewer) throw Error('Unknown local adviser')
+  const ids = options.map(r => r.id)
+  const properties = sort ? Object.fromEntries(['first', 'second', 'third'].slice(0, Math.min(3, ids.length))
+    .map(k => [k, {type: 'string', enum: ids}])) : {follow: {type: 'string', enum: ids}}
+  const system = sort ?
+    'Sort anonymous observations for a short daily memory. Choose DISTINCT IDs. Favor surprising, varied or conflicting evidence over repeated routine outcomes. Return only the requested IDs.' :
+    'Review the short memory against earlier days. Select one ID worth checking again. Prefer a useful uncertainty, an apparent change, or an exception. Small samples are uncertain. Return only the requested ID.'
+  const evidence = options.map(r => ({id: r.id, today: counts(r), surprises: r.surprises,
+    discoveries: r.discoveries, ...(!sort && r.prior ? {earlier: {...counts(r.prior), days: r.prior.days}} : {})}))
+  return {model, stream: false, think: false, keep_alive: sort ? 0 : '5m',
+    format: {type: 'object', properties, required: Object.keys(properties), additionalProperties: false},
+    messages: [{role: 'system', content: system}, {role: 'user', content: JSON.stringify(evidence)}],
+    options: {num_predict: 48, num_ctx: 2048, temperature: 0}}
+}
+
+export async function ask(model, options, signal, request = fetch) {
+  const body = reviewRequest(model, options)
+  const response = await request('http://127.0.0.1:11434/api/chat', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+    redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])})
+  if (!response.ok) throw Error('Local model unavailable')
+  const answer = JSON.parse((await response.json()).message.content)
+  const keys = body.format.required
+  if (!answer || typeof answer !== 'object' || Object.keys(answer).length !== keys.length) throw Error('Unexpected fields')
+  const picked = keys.map(k => options.find(r => r.id === answer[k]))
+  if (picked.some(r => !r) || new Set(picked).size !== picked.length) throw Error('Invalid selection')
+  return picked
+}
+
+export async function chooseEvidence(summary, history, pending, signal, consult = ask) {
+  const options = candidates(summary, history, pending)
+  let selected = options.slice(0, 3), sorted = false, reviewed = false
+  if (options.length > 1 && consult) {
+    try { selected = await consult(sorter, options, signal); sorted = true }
+    catch { signal.throwIfAborted() }
+  }
+  let pool = [...new Set([...selected, ...options])].filter(r => r.origin).slice(0, 3)
+  if (!pool.length) pool = selected
+  let choice = pool[0]
+  if (pool.length && consult) {
+    try { [choice] = await consult(reviewer, pool, signal); reviewed = true }
+    catch { signal.throwIfAborted() }
+  }
+  signal.throwIfAborted()
+  const ordered = choice ? [choice, ...selected.filter(r => r !== choice)].slice(0, 3) : []
+  return {sorted, reviewed, keys: ordered.map(r => r.key), origin: choice?.origin}
+}
+
+export const dayName = day => 'Day ' + String(day).padStart(5, '0')
+export const stepLink = step => '[[Journal ' + String(Math.ceil(step / 100)).padStart(5, '0') +
+  '#Step ' + step + '|step ' + step + ']]'
+export const briefLink = day => '[[Briefs/' + dayName(day) + '|Day ' + day + ']]'
+const readable = key => key.replaceAll('_', ' ').replaceAll('[', '(').replaceAll(']', ')')
+const measured = r => r.effects + ' of ' + r.attempts + ' attempts had an effect'
+const examples = r => [r.hit && 'Effect at ' + stepLink(r.hit), r.miss && 'No effect at ' + stepLink(r.miss)].filter(Boolean).join('. ')
+
+export function dailyText(summary, selection, history, retrospective) {
+  const rows = selection.keys.map(k => summary.groups.find(r => r.key === k)).filter(Boolean)
+  const lines = ['# Day ' + summary.day + ' · Memory review', '', '[[Short-term memory]] · [[Long-term memory]] · [[Thinking]]', '',
+    (retrospective ? 'Reconstructed from recorded play' : 'Reviewed at sunrise') + (summary.partial ? ' · Partial day' : '') + '.',
+    '', summary.total + ' attempts · ' + summary.interrupted + ' interrupted · ' + summary.deaths + ' deaths · ' +
+    summary.experiments + ' completed experiments · ' + summary.surprises + ' contradicted predictions.', '']
+  if (summary.gains.length) {
+    lines.push('## First effects with an inventory gain', '')
+    for (const g of summary.gains) lines.push('- **' + readable(g.key) + '** · ' + readable(g.gain) +
+      (g.goal ? ' · goal reached' : '') + ' · ' + stepLink(g.step))
+    lines.push('')
+  }
+  lines.push('## Short-term findings', '')
+  for (const r of rows) {
+    const prior = history.get(r.key)
+    lines.push('- **' + readable(r.key) + '** — ' + measured(r) + ' today. ' +
+      (prior ? 'Earlier, ' + measured(prior) + ' across ' + prior.days + (prior.days === 1 ? ' day' : ' days') +
+        ' through ' + stepLink(prior.last) + '. ' : 'First recorded day for this test. ') + examples(r) + '.')
+  }
+  if (!rows.length) lines.push('No completed trials to compare.')
+  if (rows.length) lines.push('', '## To check next', '',
+    'If I try **' + readable(rows[0].key) + '** again, will the result hold?' +
+    (selection.origin ? ' Based on ' + stepLink(selection.origin) + '.' : ''))
+  lines.push('', 'Evidence selected by ' + (selection.sorted ? sorter : 'local rules') +
+    '. Follow-up selected by ' + (selection.reviewed ? reviewer : 'local rules') + '.',
+    'The counts come from play. A result after an action can be coincidental.', '')
+  return lines.join('\n')
+}
+
+export function longText(history, recent) {
+  const list = patterns(history)
+  const lines = ['# Long-term memory', '', '[[Short-term memory]] · [[Thinking]] · [[Discoveries]]', '',
+    'I keep patterns observed on at least two different days. Each count covers recorded attempts with the same action label. ' +
+    'Conditions can change. I keep counterexamples too.', '', '## Recurring evidence', '']
+  for (const r of list) lines.push('- **' + readable(r.key) + '** — ' + measured(r) + ' across ' + r.days +
+    ' days. First seen on Day ' + r.since + ' at ' + stepLink(r.first) + '. ' + examples(r) + '.' +
+    (r.hurt ? ' I recorded harm on ' + r.hurt + ' of these attempts.' : ''))
+  if (!list.length) lines.push('I need another day of observations.')
+  lines.push('', '## Recent sunrise reviews', '', ...recent.slice(-7).reverse().map(d => '- ' + briefLink(d)), '')
+  return lines.join('\n')
+}

@@ -1,5 +1,7 @@
 // Local language advice can select a finite, observable experiment. It never
 // sets a control, writes memory, supplies facts, or decides whether a test worked.
+import { recallPattern } from './notebook.mjs'
+
 const model = 'qwen3:8b'
 const endpoint = 'http://127.0.0.1:11434/api/chat'
 const movement = ['walk', 'jump', 'swim']
@@ -102,6 +104,9 @@ export function researchRequest(options, previous) {
     const [test, prediction] = describe(q, symbol)
     return {id: String.fromCharCode(65 + i), test, prediction}
   })
+  for (const [i, {pattern}] of options.entries()) {
+    if (pattern) menu[i].acrossDays = {days: pattern.days, trials: pattern.attempts, effects: pattern.effects}
+  }
   const prior = previous ? {test: describe(previous, symbol)[0], observations: previous.measurements} : null
   const format = {type: 'object', additionalProperties: false, properties: {
     topic: {type: 'string', enum: menu.map(x => x.id)},
@@ -113,6 +118,7 @@ export function researchRequest(options, previous) {
     'Pick ONE offered test to learn something. Give priority to an unexpected result worth repeating or something different from the last study.',
     'Write a casual first-person question in English about that exact test. Use the supplied S codes for objects. End with a question mark.',
     'Set expect to yes if you predict the stated outcome, otherwise no. This is a guess.',
+    'Across-days counts summarize earlier trials and may overlap other evidence. Never add the counts.',
     'For reflection ask a short follow-up question about the prior observations, or give an empty string if there are none. No statements.',
     'Use fewer than 16 words per sentence. No extra facts, invented effects, invented names, quantities or explanations.',
     'An interaction means touching the object directly while holding nothing. A repeated test compares the same measured effect.',
@@ -164,6 +170,10 @@ export async function beginStudy(memory, view, signal, advisor = consult) {
   const lab = memory.lab ??= {history: []}
   if (lab.active || memory.version !== 2) return
   const options = questions(memory, view)
+  for (const option of options) {
+    const pattern = recallPattern(memory.dayMemory, option)
+    if (pattern) option.pattern = pattern
+  }
   // Avoid a language model's preference for whichever option comes first.
   for (let i = options.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1))

@@ -4,6 +4,7 @@ import { newMemory } from './mind.mjs'
 import { unpack } from './brain.mjs'
 import { recordDay, reviewFile, reviewText } from './review.mjs'
 import { contactNotice } from '../watch/hud.js'
+import { notebook } from './notebook.mjs'
 
 const instructions = `---
 mode: run
@@ -204,7 +205,8 @@ function projects(memory) {
   return rows.join('\n') + '\n'
 }
 
-export function openVault(root, recall = undefined) {
+export function openVault(root, recall = undefined, daily = false) {
+  const notes = daily ? notebook(root) : undefined
   const journal = path.join(root, 'Journal')
   fs.mkdirSync(journal, {recursive: true})
   fs.mkdirSync(path.join(root, 'Reviews'), {recursive: true})
@@ -278,11 +280,18 @@ export function openVault(root, recall = undefined) {
     reviews(memory)
     previous = memory.steps
     delete memory.lastEntry
+    if (notes) Object.defineProperty(memory, 'dayMemory', {value: notes.read(memory)})
     return memory
   }
   function show(memory, status, view = null, choice = null) {
     const lines = ['# Thinking', '', '[[Intention]] · [[Goals]] · [[Questions]] · [[Learning]] · [[Daily review]] · [[Survival]] · [[Discoveries]] · [[Publishing queue]] · [[Memory]]', '',
       '**' + status + '** · ' + time() + ' · ' + memory.steps + ' recorded attempts', '']
+    if (notes) {
+      lines.push('[[Short-term memory]] · [[Long-term memory]]', '')
+      const earlier = memory.lab?.active?.pattern
+      if (earlier) lines.push('**Earlier days** · On this test I observed an effect ' + earlier.effects + ' times in ' +
+        earlier.attempts + ' attempts across ' + earlier.days + ' days. Latest at ' + link(earlier.last) + '.', '')
+    }
     if (view) lines.push('I am at ' + view.pos.join(', ') + ' facing ' + view.yaw + '°. My health is ' + view.health +
       (view.air == null ? '' : ', my air is ' + view.air + '/20') + ' and I am ' + (view.wet ? 'wet.' : 'dry.'), '', '**In sight** ' + seen(view), '', '**Carrying** ' + inventory(view), '')
     if (choice?.goal) {
@@ -299,7 +308,7 @@ export function openVault(root, recall = undefined) {
     const last = memory.recent.at(-1)
     if (last) {
       lines.push('## Recent experiences', '')
-      for (const entry of memory.recent.slice(-5).reverse()) {
+      for (const entry of memory.recent.slice(notes ? -3 : -5).reverse()) {
         lines.push('- ' + link(entry.step) + ' · **' + entry.key + '** · ' + outcome(entry))
       }
       lines.push('', ...map(memory, view?.pos ?? last.pos))
@@ -329,6 +338,7 @@ export function openVault(root, recall = undefined) {
       JSON.stringify(checkpoint) + '\n```\n')
     previous = n
     syncPage(checkpoint)
+    notes?.write(memory)
     publish('Discoveries', discoveries(memory))
     publish('Learning', learning(memory))
     if (memory.lab) publish('Questions', questions(memory))

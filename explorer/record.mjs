@@ -34,7 +34,7 @@ function queueFilms(root) {
 // Run after the first completed action of the new day so the sunrise
 // receipt is on disk. It also catches up when publishing is disabled.
 export function reflectAtDawn(root) {
-  const child = spawn(process.execPath, [path.join(import.meta.dirname, 'reflect.mjs')], {
+  const child = spawn(process.execPath, [path.join(import.meta.dirname, 'reflect.mjs'), '--memory'], {
     cwd: root, stdio: ['ignore', 'ignore', 'inherit']
   })
   child.once('error', () => console.warn('Diary unavailable. Retry with npm run reflect.'))

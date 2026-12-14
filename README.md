@@ -44,13 +44,28 @@ Open `Minecraft Field Notes` as a vault. Start in `First Contact/Thinking.md`.
 | Intention | Set `mode` to `run`, `pause` or `stop`. Set `focus` to `balanced`, `travel`, `interact` or `craft`. |
 | Thinking, Goals, Questions | Follow the current decision, goal, competing possibilities and experiment. |
 | Learning, Survival, Discoveries | Inspect measured effects, setbacks, recoveries and first observations. |
-| Journal | Before and after evidence in pages of 100 attempts. |
+| Short-term memory | Today’s measured results, recent attempts and the previous sunrise’s selected test. |
+| Long-term memory, Briefs | Repeated findings across different days, counterexamples and the short review for each completed day. |
+| Journal | Full recent evidence, then a compact result under every original step heading. |
 | Daily review, Reviews | Inspect the day's data, replayed examples and any subsequent replication. |
 | Reflections | Read Pip’s first-person diary and follow the links to supporting steps. |
 | Episodes | Play completed daily videos and inspect the publishing queue. |
 | Memory | Machine-readable checkpoint reloaded between actions. Keep it with its matching save. |
 
 Pause disconnects the player with Java still running. Stop shuts down the session. Return the mode to run before restarting. Keep personal notes in Intention or separate pages. Pip generates the other pages. Their prose does not control the agent.
+
+### How memory changes at dawn
+
+After the first recorded action of a new day, the background review sends up to 12 anonymous groups of measurements to local Qwen3 1.7B. It selects up to three. Qwen3 8B compares the shortlist with earlier results and chooses a follow-up. Both use [Ollama’s structured output](https://docs.ollama.com/capabilities/structured-outputs) on loopback. The replies can only select existing IDs. A missing model or invalid answer falls back to local rules. Earlier days are reconstructed from recorded outcomes, without inventing missing trials.
+
+Pip keeps playing while the review runs. For up to 40 choices it leaves room for the result. A suggested trial must already be in the morning candidates, safe and possible in the current scene. A different feasible trial can take its place. The study adviser can see measured counts from earlier days for a matching test. Only observations on two or more distinct days enter long-term patterns. The working index holds at most 23 records. Private briefs and raw journal text stay out of the public diary.
+
+The journal compactor compresses closed, fully recorded pages after verifying a lossless copy. The current page, older unrecorded history, videos, original event logs and action checkpoint stay intact. Keep `runs/explorer/journal-archive` and `runs/explorer/sunrise` with the notebook and world.
+
+- `node explorer/consolidate.mjs --step 43304` reads one full original entry locally.
+- `node explorer/consolidate.mjs --notes-only` catches up missing briefs without compacting pages.
+- `node explorer/consolidate.mjs --sunrise` retries a missed sunrise. Completed selections are reused.
+- `node explorer/consolidate.mjs --restore` verifies and restores the archived pages, preserving edited summaries and disabling further compaction. After checking the restored files, move `runs/explorer/sunrise/keep-full-pages` aside to resume compaction.
 
 The diary uses the same restricted event projection as the public timeline. Each entry pairs a finding with a reflection, a question for tomorrow and supporting steps. A second, independent call to the local model can supply a short question about life using only the theme and totals. Only a bounded English question that passes vocabulary and format checks can appear. A written prompt covers unavailable or unsuitable output. The page marks the source, earlier reconstructions and partial recordings. Reflections never feed back into action selection.
 

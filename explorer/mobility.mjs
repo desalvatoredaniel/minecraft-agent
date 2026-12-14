@@ -148,10 +148,14 @@ export function noteMobility(memory, before, entry, after) {
   const stable = v => v.wet || v.grounded !== false
   if (!stable(before) || !stable(after)) return
   const shift = distance(before.pos, after.pos)
-  if ((entry.effect || shift >= .4) && !entry.decision?.encounter) {
+  const movement = ['walk', 'jump', 'swim'].includes(entry.kind)
+  // A settled displacement used in the measurement can also receive
+  // credit, even when a cue drew attention. A sighting or hit alone
+  // supplies no movement evidence. Emergency actions are excluded above.
+  if ((entry.effect || shift >= .4) && (movement || !entry.decision?.encounter)) {
     state.trace.push({step, shift: shift >= .4})
   }
-  if (!['walk', 'jump', 'swim'].includes(entry.kind)) return
+  if (!movement) return
   state.moves = [...state.moves.slice(1 - window), {step, moved: shift >= .6, from: before.pos.slice(), to: after.pos.slice()}]
   const summary = recall(state, step)
   const {status} = summary

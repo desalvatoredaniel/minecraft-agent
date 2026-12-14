@@ -159,6 +159,32 @@ test('the same freely sampled downward action has the same immediate outcome and
   assert.ok(free.change < 0 && confined.change > 0)
 })
 
+test('a settled move prompted by a sound can share the adjustment it helped establish', () => {
+  const s = series()
+  s.run(6, 0)
+  // Day 59. A turn brought a different surface into view. A later jump
+  // during an encounter started a run of wider movement.
+  const contact = {source: 'heard', age: 0, offset: 135}
+  const look = s.step('turn', 0, 0, 'Turned', {blocks: [target], contact})
+  const before = s.now()
+  const choice = pick(s.m, before, 'jump')
+  assert.ok(choice.decision.encounter && !choice.decision.safety)
+  const after = {...before, pos: [1.9, 3, .5], contact: undefined}
+  const jump = learn(s.m, before, choice, 'Held movement controls', after)
+  const immediate = jump.reward
+  const next = series(s.m, after)
+  next.run(3, 1.25)
+  const event = next.m.mobility.history.at(-1)
+  assert.equal(event.status, 'mobile')
+  assert.equal(event.onset, jump.step)
+  const credit = step => event.credits.find(r => r.step === step)?.delta ?? 0
+  assert.ok(credit(look.step) > 0)
+  assert.ok(credit(jump.step) > credit(look.step))
+  assert.ok(Math.abs(credit(jump.step) + credit(look.step) - .75) < .001)
+  assert.equal(jump.reward, immediate)
+  assert.equal(next.m.model.trained, next.m.steps)
+})
+
 test('controlled vertical travel counts, an airborne jump does not, and harm or a discontinuity cannot produce a recovery', () => {
   const wet = series(newMemory(47), view({wet: true, grounded: false}))
   wet.run(6, 0, 'swim')

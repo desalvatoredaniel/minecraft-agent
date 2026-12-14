@@ -80,7 +80,7 @@ function shortText(memory) {
     const selected = recall.rows.find(r => r.key === recall.key)
     lines.push('', '## From ' + briefLink(recall.day), '',
       'Sorted by ' + (recall.sorted ? sorter : 'local rules') + ' · reviewed by ' + (recall.reviewed ? reviewer : 'local rules') + '.')
-    if (selected && !follow?.reviewed) lines.push('', '**Suggested check** · ' + readable(selected.key) +
+    if (selected && !follow?.reviewed) lines.push('', (recall.origin ? '**Suggested check**' : '**Evidence to watch**') + ' · ' + readable(selected.key) +
       '. ' + measured(selected) + ' before today. ' + stepLink(selected.last) + '.')
   }
   if (follow?.key && follow.start >= book.first && follow.start <= book.last) {

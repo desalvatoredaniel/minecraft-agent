@@ -46,7 +46,7 @@ test('server hits wake the agent, cancel a long dig and survive immediate healin
   for (const health of [18, 19, 17, 20]) { bot.health = health; bot.emit('health') }
   await waiting
   assert.equal(cancelled, 1)
-  assert.deepEqual(meter.read(true), {damage: 4, hits: 2, air: 20})
+  assert.deepEqual(meter.read(true), {damage: 4, hits: 2, air: 20, digStop: 'injury'})
   assert.deepEqual(meter.read(), {damage: 0, hits: 0, air: 20})
   bot.targetDigBlock = {}
   bot.oxygenLevel = 16
@@ -55,6 +55,13 @@ test('server hits wake the agent, cancel a long dig and survive immediate healin
   bot.oxygenLevel = 12
   bot.emit('breath')
   assert.equal(cancelled, 2)
+  assert.equal(meter.read(true).digStop, 'low air')
+  for (const cause of ['sight', 'sound']) {
+    bot.targetDigBlock = {}
+    meter.wake(cause)
+    assert.equal(meter.read(true).digStop, cause)
+    assert.equal(meter.read().digStop, undefined)
+  }
   bot.oxygenLevel = -1
   assert.equal(meter.read().air, 0)
   meter.close()

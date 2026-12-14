@@ -53,7 +53,7 @@ export function attention(contact, hurt = false) {
 // This state lasts only for one connection. No entity reference is retained.
 // Remember an observed point for six seconds. Never read the current position
 // of an unseen creature, even when the game client still knows its location.
-export function trackCreatures(bot, wake = () => {}, now = Date.now) {
+export function trackCreatures(bot, wake = (cause = '') => void cause, now = Date.now) {
   let seen, noise, sample, lastScan = -Infinity, lastWake = -Infinity
   const audible = Object.entries(bot.registry?.entitiesByName ?? {})
     .filter(([, entity]) => entity?.category === 'Hostile mobs').map(([name]) => 'entity_' + name + '_')
@@ -72,7 +72,7 @@ export function trackCreatures(bot, wake = () => {}, now = Date.now) {
     if (attention(contact) && (!same || prior.distance > 10 && first.distance <= 10 ||
         prior.distance > 3 && first.distance <= 3 || bot.targetDigBlock) && time - lastWake > 200) {
       lastWake = time
-      wake()
+      wake('sight')
     }
     return contact
   }
@@ -98,7 +98,7 @@ export function trackCreatures(bot, wake = () => {}, now = Date.now) {
     noise = {direction, at: time}
     if (Math.abs(signed(direction - bot.entity.yaw / rad)) > 30 && time - lastWake > 1500) {
       lastWake = time
-      wake()
+      wake('sound')
     }
   }
   bot.on('physicsTick', scan)

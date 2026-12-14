@@ -18,27 +18,30 @@ function bucket(view, kind, contact = view.contact) {
 // action boundaries. Wake a resting agent and interrupt a long dig. Never
 // abandon an inventory transaction with an item still on the cursor.
 export function trackVitals(bot) {
-  let prior = bot.health, loss = 0, hits = 0, wake, impulse
+  let prior = bot.health, loss = 0, hits = 0, wake, impulse, digStop
   function velocity(packet) {
     if (!bot.entity || bot.entity.id !== packet.entityId) return
     const {x, z} = packet.velocity
     if (!Number.isFinite(x) || !Number.isFinite(z) || Math.hypot(x, z) < 1) return
     impulse = {bearing: Math.round(Math.atan2(x, z) * 180 / Math.PI), time: Date.now()}
   }
-  function alarm() {
-    if (bot.targetDigBlock) bot.stopDigging()
+  function alarm(cause = 'nearby movement') {
+    if (bot.targetDigBlock) {
+      digStop ??= cause
+      bot.stopDigging()
+    }
     wake?.()
   }
   function health() {
     if (Number.isFinite(prior) && bot.health < prior) {
       loss += prior - bot.health
       hits++
-      alarm()
+      alarm('injury')
     }
     prior = bot.health
   }
   function breath() {
-    if (lowAir(bot.oxygenLevel)) alarm()
+    if (lowAir(bot.oxygenLevel)) alarm('low air')
   }
   bot.on('health', health)
   bot.on('breath', breath)
@@ -49,7 +52,8 @@ export function trackVitals(bot) {
     read(consume = false) {
       const observation = {damage: round(loss), hits, air: airLevel(bot.oxygenLevel)}
       if (hits && impulse && Date.now() - impulse.time < 1200) observation.bearing = impulse.bearing
-      if (consume) { loss = 0; hits = 0; impulse = undefined }
+      if (digStop) observation.digStop = digStop
+      if (consume) { loss = 0; hits = 0; impulse = digStop = undefined }
       return observation
     },
     rest(ms) {

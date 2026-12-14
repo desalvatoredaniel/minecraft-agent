@@ -1,6 +1,7 @@
 // Form objectives from witnessed state transitions. Labels are opaque. The
 // only ways to obtain a prerequisite come from this notebook's own trials.
 import { random } from './brain.mjs'
+import { opportunities, tried } from './layouts.mjs'
 
 const readable = name => name.replaceAll('_', ' ')
 const valid = name => typeof name === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(name)
@@ -153,8 +154,13 @@ function route(memory, view, map, goal) {
       return ground(goal, 'place', subject, 'Trying to put ' + readable(subject) + ' within reach')
     }
   }
-  if (type === 'invent' && has(subject)) return ground(goal, 'mix', subject,
-    'Testing new layouts with ' + readable(subject), {large: hasGrid})
+  if (type === 'invent' && has(subject)) {
+    const large = hasGrid && (map.large ??= opportunities(memory, inventory, 3)).has(subject)
+    if (!large && !(map.small ??= opportunities(memory, inventory, 2)).has(subject)) {
+      return ground(goal, 'exhausted', null, 'I have no untried layouts for this material within reach')
+    }
+    return ground(goal, 'mix', subject, 'Testing new layouts with ' + readable(subject), {large})
+  }
   return acquire(subject)
 }
 
@@ -178,11 +184,11 @@ function propose(memory, view, map) {
     const question = objective(type, subject, extra.other, extra.target)
     if (!question) return
     const id = [type, subject, extra.other].filter(Boolean).join('/')
-    if (state.history.some(g => g.id === id && steps - g.end < (g.success ? 700 : 300))) return
+    if (state.history.some(g => g.id === id && !g.exhausted && steps - g.end < (g.success ? 700 : 300))) return
     const q = {id, type, subject, question, why, evidence, start: steps + 1, day: view.day,
       tries: 0, free: 0, directed: 0, progress: 0, decisions: 0, stalled: 0, ...extra}
     const next = route(memory, view, map, q)
-    if (next.kind === 'search') return
+    if (next.kind === 'search' || next.kind === 'exhausted') return
     const results = state.stats[type]
     const experience = results ? (results.success + 1) / (results.total + 2) : .5
     const diversity = .55 ** state.history.slice(-3).filter(g => g.type === type).length
@@ -267,7 +273,7 @@ export function onCourse(plan, action, key, memory) {
   if (plan.kind === 'transfer') return action.kind === 'craft' && action.target?.name === plan.station &&
     plan.grid.length === action.grid.length && plan.grid.every((value, i) => value === action.grid[i])
   if (plan.kind === 'mix') return action.kind === 'craft' && action.grid.includes(plan.item) &&
-    (!plan.large || action.grid.length === 9) && !memory.trials[key]?.since
+    action.grid.length === (plan.large ? 9 : 4) && !tried(memory, key)
   if (plan.kind === 'craft') return key === plan.key
   if (plan.kind !== action.kind || plan.goal.blocked?.[key] > memory.steps) return false
   return (action.item ?? action.target?.name) === plan.item
@@ -327,11 +333,13 @@ export function advanceGoal(memory, before, choice, row, after) {
       success = true
       outcome = row.effect ? 'I observed a response. ' + row.result + '.' : 'I saw no response in two measured trials.'
     }
+  } else if (q.type === 'invent' && badge.stage === 'exhausted') {
+    outcome = 'I set this aside until I have a new layout to test.'
   } else if (q.type === 'invent' && row.grid?.includes(item)) {
     if (output && !q.known.includes(output)) {
       success = true
       outcome = 'I made ' + readable(output) + ' with ' + readable(item) + ' for the first time on record.'
-    } else if (row.result === 'no output' || output) {
+    } else if ((row.result === 'no output' || output) && !(row.decision?.observed?.attempts ?? row.decision?.attempts)) {
       const tested = q.tested ??= []
       if (!tested.includes(row.key)) tested.push(row.key)
       q.progress = tested.length
@@ -377,6 +385,7 @@ export function advanceGoal(memory, before, choice, row, after) {
   if (!outcome) return
   const result = {id: q.id, type: q.type, question: q.question, start: q.start, end: row.step, outcome, success,
     directed: q.directed, free: q.free, decisions: q.decisions, evidence: q.evidence}
+  if (badge.stage === 'exhausted') result.exhausted = true
   state.history = [...state.history.slice(-11), result]
   state.attempted++
   state.finished += Number(success)

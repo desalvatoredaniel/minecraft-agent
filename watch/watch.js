@@ -1,6 +1,6 @@
 import { createScene } from './scene.js'
 import { gameSound } from './audio.js'
-import { liveHud, respawnNotice, contactNotice, choiceLabel } from './hud.js'
+import { liveHud, respawnNotice, contactNotice, choiceLabel, thoughtLine } from './hud.js'
 
 const el = id => document.getElementById(id)
 const clean = text => text.replaceAll('_', ' ')
@@ -123,7 +123,7 @@ function displayThought() {
   art(el('verb'), step?.kind)
   el('action').textContent = step ? actionName(step) : state?.status || 'Waiting for Pip'
   const text = clean(step?.reason || '')
-  const split = text.indexOf('?') + 1
+  const lead = thoughtLine(step)
   const study = step?.study
   const goal = step?.result?.goal || step?.goal
   el('purpose').hidden = !goal
@@ -140,8 +140,7 @@ function displayThought() {
     el('study').textContent = source + '  /  ' + study.count + ' of ' + study.limit + ' trials'
   } else if (decision?.researching) el('study').textContent = 'Exploring while I choose a question'
   const working = goal?.pursuit === 'pursue'
-  el('question').textContent = working ? goal.note : study?.question ||
-    (split ? text.slice(0, split) : step ? actionName(step) : 'Waiting for a decision')
+  el('question').textContent = working ? goal.note : lead || (step ? actionName(step) : 'Waiting for a decision')
   const guess = study?.expect == null ? '' : (study.expect ? 'I think ' : 'I doubt ') +
     study.prediction.replace(/^(The|An|At) /, s => s.toLowerCase()) + '. '
   const evidence = study && decision ? ((decision.matching ?? decision.testing) ? '' : 'Exploring beyond this test. ') + (decision.attempts
@@ -150,13 +149,13 @@ function displayThought() {
     ' changes to this surface. Last seen at step ' + goal.evidence + '.' :
     working && goal.evidence ? 'I observed this at step ' + goal.evidence + '.' :
     working && goal.stage !== 'endure' ? 'I’m trying a step toward this goal.' :
-      study ? guess + evidence : step ? text.slice(split).trim() : 'The next experiment will appear here.'
+      study ? guess + evidence : step ? text.slice(lead.length).trim() : 'The next experiment will appear here.'
   el('outcome').hidden = !held || !step?.result
   if (!el('outcome').hidden) el('outcome').textContent = outcome(step.result)
   for (const row of el('history').querySelectorAll('button')) {
     row.setAttribute('aria-pressed', String(Number(row.value) === held?.step))
   }
-  el('caption').textContent = current ? actionName(current) + ' · ' + (current.study?.question || clean(current.reason.split('?')[0]) + '?') : state?.status
+  el('caption').textContent = current ? actionName(current) + ' · ' + thoughtLine(current) : state?.status
 }
 
 el('hold').onclick = () => {
@@ -229,8 +228,7 @@ function report(next) {
   const goal = current?.goal
   el('castLabel').textContent = current ? (current.decision?.safety ? 'Recovering' : 'Step ' + current.step) + '   /   ' + actionName(current) :
     state.conclusion ? 'What I observed' : state.status
-  el('castQuestion').textContent = (goal?.pursuit === 'pursue' && goal.question) || q?.question || (current ? clean(current.reason.split('?')[0]) + '?' :
-    state.conclusion?.question || 'What should I test next?')
+  el('castQuestion').textContent = thoughtLine(current) || state.conclusion?.question || state.status
   el('castResult').textContent = goal?.outcome || (goal?.pursuit === 'pursue' && goal.note) ||
     (q ? q.count + ' of ' + q.limit + ' trials   ·   ' + q.test :
     current?.result ? outcome(current.result) : current?.decision?.safety ? 'Experiment paused to recover' :

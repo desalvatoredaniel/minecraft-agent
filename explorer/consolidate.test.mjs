@@ -176,6 +176,34 @@ test('restoring unchanged measurements keeps the original two-model decision whi
   assert.notEqual(f.text('Briefs/Day 00002'), before)
 })
 
+test('recounting a pre-upgrade day removes stopped actions while preserving the original recording and checkpoint', async t => {
+  const f = fixture(t)
+  const file = f.events(1)
+  const before = f.text('Memory')
+  const tape = fs.readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  for (const {data} of tape) if (data.kind === 'mine') {
+    data.result = 'Digging stopped'
+    data.effect = false
+  }
+  const raw = tape.map(e => JSON.stringify(e)).join('\n') + '\n'
+  f.write(file, raw)
+  await consolidate(f.root, signal, null, false)
+  const cache = path.join(f.runs, 'sunrise', 'Day 00001.json.gz')
+  const read = () => JSON.parse(gunzipSync(fs.readFileSync(cache)).toString()).data
+  const old = read()
+  old.revision = 2
+  old.summary.interrupted = 0
+  old.summary.groups.push({key: 'mine z', effects: 0, attempts: 50, first: 2, last: 100})
+  f.write(cache, gzipSync(JSON.stringify({hash: digest(JSON.stringify(old)), data: old})))
+  const result = await consolidate(f.root, signal, null, false)
+  assert.equal(result.built, 1)
+  assert.equal(read().summary.interrupted, 50)
+  assert.deepEqual(read().summary.groups.map(r => r.key), ['use y'])
+  assert.equal(f.text('Memory'), before)
+  assert.equal(fs.readFileSync(file, 'utf8'), raw)
+  assert.equal((await consolidate(f.root, signal, null, false)).built, 0)
+})
+
 test('existing reviews gain measured retest links without asking either model to rewrite history', async t => {
   const f = fixture(t)
   const file = f.events(2)

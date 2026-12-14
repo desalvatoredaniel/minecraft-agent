@@ -4,7 +4,11 @@ import { assess, noteSafety, warning, recoveryOptions, safetyQuestion } from './
 import { awardSurvival } from './adventure.mjs'
 import { attention } from './perception.mjs'
 import { previousChange, placementLabel, feedback, effectRate, recentEffort, sampleUncertain } from './experience.mjs'
+import { layouts, largeLayouts, layoutKey, tried } from './layouts.mjs'
+import { context, motionOpen, observeRun, observeMotion, openQuestion, unfinished } from './inquiry.mjs'
 import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
+
+export { layouts, largeLayouts }
 
 export const newMemory = (seed = undefined) => ({
   version: 2, steps: 0, trials: {}, places: {}, sightings: {}, recent: [], model: freshModel(1, seed)
@@ -16,66 +20,10 @@ const heading = yaw => (Math.round(yaw / 45) % 8 + 8) % 8
 const changed = (a, b) => Math.hypot(b[0] - a[0], b[2] - a[2])
 const count = (object, key) => Object.hasOwn(object, key) ? object[key] : 0
 
-// Try layouts in order of increasing complexity. Translate to the top left
-// and use at most two distinct labels to keep the search small.
-export function *layouts(inventory) {
-  const items = Object.keys(inventory).filter(k => inventory[k] > 0)
-  for (const mask of [1, 3, 5, 6, 9, 7, 11, 13, 14, 15]) {
-    const cells = [0, 1, 2, 3].filter(i => mask & (1 << i))
-    for (const first of items) {
-      if (inventory[first] >= cells.length) yield cellsToGrid(cells, first, null, 0)
-      for (const second of items) {
-        if (first === second) continue
-        // The first occupied cell is always "first", avoiding duplicates.
-        for (let bits = 2; bits < (1 << cells.length); bits += 2) {
-          const grid = cellsToGrid(cells, first, second, bits)
-          const n = grid.filter(v => v === first).length
-          if (n <= inventory[first] && cells.length - n <= inventory[second]) yield grid
-        }
-      }
-    }
-  }
-}
-
-function cellsToGrid(cells, first, second, bits) {
-  const grid = [null, null, null, null]
-  cells.forEach((cell, i) => { grid[cell] = bits & (1 << i) ? second : first })
-  return grid
-}
-
-// Sample the newly observed shape without enumerating an exponential number
-// of layouts. One-material patterns and mixed arrangements are both possible.
-export function *largeLayouts(inventory, step) {
-  const stock = Object.entries(inventory).filter(([, n]) => Number.isSafeInteger(n) && n > 0)
-  if (!stock.length) return
-  const generator = {seed: Math.imul(1 + step, 2654435761) >>> 0 || 1}
-  const indices = Array.from({length: 9}, (_, i) => i)
-  const total = stock.reduce((sum, [, n]) => sum + n, 0)
-  const seen = new Set()
-  for (let attempt = 0; attempt < 96; attempt++) {
-    const size = 1 + (attempt % Math.min(9, total))
-    const full = stock.filter(([, n]) => n >= size)
-    const single = full.length && random(generator) < .5 ? pick(generator, full)[0] : null
-    const left = {...inventory}
-    const grid = Array(9).fill(null)
-    const empty = [...indices]
-    for (let n = 0; n < size; n++) {
-      const index = pick(generator, empty)
-      empty.splice(empty.indexOf(index), 1)
-      const item = single ?? pick(generator, stock.filter(([name]) => left[name] > 0))[0]
-      left[item]--
-      grid[index] = item
-    }
-    const id = grid.join('/')
-    if (seen.has(id)) continue
-    seen.add(id)
-    yield grid
-  }
-}
-
-function context(view) {
-  const near = view.blocks.some(b => b.distance < 2 && b.pos[1] >= Math.floor(view.pos[1]))
-  return (view.wet ? 'wet' : 'dry') + (near ? ', close surface' : ', open view')
+function fitsStudy(memory, study, action, key, view) {
+  if (!matches(study, action, key, view)) return false
+  if (study.family === 'combine') return !tried(memory, key)
+  return !!study.trials?.length || ['survey', 'compare'].includes(study.family) || openQuestion(memory ?? {}, key)
 }
 
 function *options(view, memory, study = undefined, plan = undefined) {
@@ -103,8 +51,7 @@ function *options(view, memory, study = undefined, plan = undefined) {
     yield {action: {kind: 'pickup', target}, key: 'pickup ' + target.name}
   }
   for (const grid of layouts(view.inventory)) {
-    const labels = grid.map(x => x ?? '·')
-    yield {action: {kind: 'craft', grid}, key: 'craft [' + labels.slice(0, 2).join(' ') + '] [' + labels.slice(2).join(' ') + ']'}
+    yield {action: {kind: 'craft', grid}, key: layoutKey(grid)}
   }
   if (larger) {
     // A sampled nine-cell layout may never be drawn again. Allow replay of
@@ -116,9 +63,7 @@ function *options(view, memory, study = undefined, plan = undefined) {
     for (const grid of [...remembered, ...largeLayouts(view.inventory, memory.steps)]) {
       if (offered.has(grid.join('/'))) continue
       offered.add(grid.join('/'))
-      const labels = grid.map(x => x ?? '·')
-      const rows = [0, 3, 6].map(i => '[' + labels.slice(i, i + 3).join(' ') + ']')
-      yield {action: {kind: 'craft', target: larger, grid}, key: 'craft ' + rows.join(' ')}
+      yield {action: {kind: 'craft', target: larger, grid}, key: layoutKey(grid)}
     }
   }
 }
@@ -126,8 +71,9 @@ function *options(view, memory, study = undefined, plan = undefined) {
 // A question prepared asynchronously may refer to an item Pip has already
 // consumed, a surface no longer in reach or a different environment.
 export function canTest(study, view, memory = undefined) {
+  if (study.scene && (study.scene !== context(view) || !motionOpen(memory ?? {}, study.family, study.scene))) return false
   for (const candidate of options(view, memory, study)) {
-    if (matches(study, candidate.action, candidate.key, view)) return true
+    if (fitsStudy(memory, study, candidate.action, candidate.key, view)) return true
   }
   return false
 }
@@ -153,7 +99,7 @@ function candidates(view, memory, last, study, plan) {
   for (const option of options(view, memory, study, plan)) {
     if (last?.interrupted && option.key === last.key) continue
     sample(groups, option)
-    if (matches(study, option.action, option.key, view)) sample(experiments, option)
+    if (fitsStudy(memory, study, option.action, option.key, view)) sample(experiments, option)
     if (onCourse(plan, option.action, option.key, memory)) sample(goals, option)
   }
   function sample(groups, option) {
@@ -168,7 +114,7 @@ function candidates(view, memory, last, study, plan) {
   return {all: pools(groups), tests: pools(experiments), aimed: pools(goals)}
 }
 
-function features(model, view, recent, near, visited, {action, key, priorEdit, rate}) {
+function features(model, view, recent, near, visited, {action, key, priorEdit, rate, recentlyStopped}) {
   const {kind, target, grid, item, degrees} = action
   const last = recent.at(-1)
   const symbol = name => model.seen.indexOf(name)
@@ -192,6 +138,7 @@ function features(model, view, recent, near, visited, {action, key, priorEdit, r
   const labels = [kind + '/scene=' + context(view) + '/' + near]
   // The empirical effect rate is an input, never a forced value or veto.
   if (rate !== .5) labels.push('pastEffects=' + Math.round(rate * 4))
+  if (recentlyStopped) labels.push('recentlyStopped')
   if (priorEdit) labels.push('revisit')
   if (travel(kind) || kind === 'turn') labels.push('visited=' + visited(degrees || 0))
   if (degrees) labels.push('rotation=' + degrees)
@@ -210,8 +157,13 @@ function features(model, view, recent, near, visited, {action, key, priorEdit, r
   return encode(kind, [...common, ...common.map(v => kind + '/' + v), ...labels.map(v => kind + '/' + v)])
 }
 
-function contactQuestion(contact, kind, inspect) {
-  if (contact.source === 'heard') return inspect ? 'What made that sound?' : 'Can I see what made that sound?'
+function contactQuestion(contact, kind) {
+  if (contact.source === 'heard') {
+    const degrees = Math.round(Math.abs(contact.offset) / 45) * 45
+    const where = degrees >= 180 ? 'behind me' : !degrees ? 'ahead' :
+      'about ' + degrees + '° to my ' + (contact.offset > 0 ? 'left' : 'right')
+    return 'I heard a sound ' + where + '.'
+  }
   const name = contact.name.replaceAll('_', ' ')
   if (contact.source === 'memory') return 'Where did the ' + name + ' go?'
   if (kind === 'attack') return 'What happens if I strike this ' + name + '?'
@@ -227,21 +179,16 @@ function explain(action, decision) {
       ' I have no recovery results for this move here yet.'
     return question + (decision.exploring ? ' I’m testing a response.' : ' I’m using my recovery scores.') + detail
   }
-  const question = {
-    walk: 'How far can I walk here?', jump: 'Can I get farther by jumping?',
-    swim: 'Can I move through this or rise?', turn: 'Will I see a different kind of surface?',
-    mine: 'Will this change the ' + target?.name + ' I see?',
-    use: 'What happens if I use this ' + target?.name + '?',
-    attack: 'What happens if I strike this ' + target?.name + '?',
-    pickup: 'Can I reach the ' + target?.name + ' and collect it?',
-    craft: action.grid?.length === 9 ? 'What can I make with the bigger grid?' : 'Does this arrangement produce anything?', place: 'Can I leave this here?'
-  }[kind]
+  const object = target?.name?.replaceAll('_', ' ') ?? 'the target'
   const effect = {
-    walk: 'I moved at least 0.6 blocks', jump: 'I moved at least 0.6 blocks',
-    swim: 'I moved or rose', turn: 'A different surface came into view', pickup: 'I collected the item',
-    mine: 'The target changed', place: 'I saw a placement', craft: 'I made something', use: 'I saw a response', attack: 'I observed a hit'
+    walk: 'I walked at least 0.6 blocks', jump: 'I jumped at least 0.6 blocks horizontally',
+    swim: 'I moved or rose', turn: 'I saw a different surface after this turn',
+    pickup: 'I collected ' + object, mine: 'I saw ' + object + ' change',
+    place: 'I saw a response at ' + object, craft: 'I made something with this layout',
+    use: 'I saw a response from ' + object, attack: 'I observed a hit'
   }[kind]
-  const {trained, exploring, near, attempts, effects, example} = decision
+  const {trained, exploring, near, example} = decision
+  const {attempts, effects} = decision.observed ?? decision
   const timing = decision.effort
   const why = decision.testing && decision.choices === 1 ? 'This is the available test for my question.' : !trained ? 'First try with a blank model.' : exploring
     ? decision.uncertain ? 'I’m sampling unfamiliar tests and mixed results, giving less weight to slow or repeated trials.' +
@@ -249,14 +196,16 @@ function explain(action, decision) {
         (timing.timed === 1 ? ' recent try.' : ' recent tries.') : '') :
       near ? 'I’ve stayed close to one spot. I’m sampling an action.' : 'I’m sampling an action to learn from it.'
     : decision.adjusted ? 'I chose the best score after accounting for previous injuries.' : 'My model predicted the most progress for this choice.'
-  const evidence = attempts ? effect + ' on ' + effects + ' of ' + attempts + ' earlier tries.' : 'No previous training examples for this experiment.'
+  const evidence = attempts ? effect + ' on ' + effects + ' of ' + attempts +
+    (attempts === 1 ? ' earlier try.' : ' earlier tries.') : 'I have no previous results for this action here.'
   const recall = example ? ' At step ' + example.step + ' my inventory changed by ' + example.changes.join(', ') + '.' : ''
   const response = decision.response
   const observed = response ? ' At step ' + response.step + ' I saw ' + response.name.replaceAll('_', ' ') +
     ' at the spot I touched.' : ''
-  const test = decision.priorEdit ? 'What happens if I reverse my change from step ' + decision.priorEdit + '?' : question
-  return (decision.encounter ? contactQuestion(decision.contact, kind, decision.inspect) : test) + ' ' +
-    (decision.inspect ? 'I’m turning toward the last direction I noticed.' : why) + ' ' + evidence + recall + observed
+  const cue = decision.encounter ? contactQuestion(decision.contact, kind) :
+    decision.priorEdit ? 'I might reverse my change from step ' + decision.priorEdit + '.' : ''
+  return (cue || evidence) + ' ' + (decision.inspect ? 'I’m turning toward the last direction I noticed.' : why) +
+    (cue ? ' ' + evidence : '') + recall + observed
 }
 
 export function choose(memory, view, focus = 'balanced') {
@@ -306,16 +255,16 @@ export function choose(memory, view, focus = 'balanced') {
       const counts = tests.map(([option]) => study.trials.filter(row => row.kind === option.action.kind).length)
       pools = tests.filter((_, i) => counts[i] === Math.min(...counts))
     } else if (study.family === 'combine') {
-      const unseen = tests.flat().filter(o => !memory.trials[o.key]?.since)
-      if (unseen.length) {
-        const size = Math.min(...unseen.map(o => o.action.grid.filter(Boolean).length))
-        pools = [unseen.filter(o => o.action.grid.filter(Boolean).length === size)]
-      }
+      const unseen = tests.flat()
+      const size = Math.min(...unseen.map(o => o.action.grid.filter(Boolean).length))
+      pools = [unseen.filter(o => o.action.grid.filter(Boolean).length === size)]
     }
   }
   for (const option of pools.flat()) {
     option.priorEdit = previousChange(memory, option.action)
-    option.rate = effectRate(memory.trials[option.key]?.since)
+    const row = memory.trials[option.key]
+    option.recentlyStopped = memory.steps - row?.stoppedAt < 64
+    option.rate = effectRate(row?.observed ?? row?.since)
     option.inputs = features(model, view, recent, near, visited, option)
     option.prediction = predict(weights, option.inputs)
     option.evidence = assess(memory, view, option.action, alert)
@@ -343,7 +292,7 @@ export function choose(memory, view, focus = 'balanced') {
     if (alternatives.length === 2) break
   }
   const decision = {
-    matching: matches(study, best.action, best.key, view),
+    matching: fitsStudy(memory, study, best.action, best.key, view),
     trained: model.trained, exploring, near, testing, choices: ranked.length, focus: alert ? 'recovery' : pools === all ? 'balanced' : focus,
     score: best.score, adjusted: !!alert || ranked.some(o => o.evidence.risk),
     attempts: trial?.since?.attempts ?? 0, effects: trial?.since?.effects ?? 0,
@@ -351,6 +300,7 @@ export function choose(memory, view, focus = 'balanced') {
     prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
   }
   if (best.priorEdit) decision.priorEdit = best.priorEdit
+  if (trial?.observed && trial.observed.attempts !== decision.attempts) decision.observed = {...trial.observed}
   if (trial?.response?.step >= model.start && trial.response.step <= memory.steps) decision.response = trial.response
   if (uncertain) {
     decision.uncertain = true
@@ -362,7 +312,7 @@ export function choose(memory, view, focus = 'balanced') {
     decision.inspect = best.evidence.inspect
   }
   if (alert) decision.safety = {cause: alert, question: encounter && alert !== 'air' && alert !== 'death' ?
-    contactQuestion(view.contact, best.action.kind, best.evidence.inspect) : best.evidence.inspect ?
+    contactQuestion(view.contact, best.action.kind) : best.evidence.inspect ?
       'I felt a push. What’s behind me?' : safetyQuestion(alert, view), ...best.evidence}
   const pursuit = plan?.kind === 'paused' ? 'paused' : follow ? 'pursue' : testing ? 'study' : 'explore'
   const goal = goalBadge(plan, pursuit)
@@ -459,6 +409,12 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   else effect = count(after.inventory, choice.action.target.name) > count(before.inventory, choice.action.target.name)
 
   const stat = memory.trials[key] ??= {attempts: 0, effects: 0, harm: 0}
+  const unmeasured = unfinished(result)
+  if (!unmeasured) observeRun(stat, effect, step)
+  else {
+    stat.stoppedAt = step
+    stat.observed ??= {attempts: 0, effects: 0}
+  }
   stat.attempts++
   stat.effects += Number(effect)
   const since = stat.since ??= {attempts: 0, effects: 0}
@@ -489,9 +445,10 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   const separation = Math.min(...[before, ...recent].map(row => displacement(row.pos, after.pos)))
   const progress = Math.min(1, Math.max(0, separation - .15) / 1.75)
   const surprise = choice.decision.prediction ? Math.abs(Number(effect) - choice.decision.prediction.effect) : 0
-  const information = (.3 + .42 * surprise) / Math.sqrt(since.attempts)
+  const information = unmeasured ? 0 : (.3 + .42 * surprise) / Math.sqrt(since.attempts)
   const entry = {
     ...pending, effect, result, changes, first, nearby, newGrid, pos: after.pos, newRegion,
+    ...(unmeasured ? {unmeasured, stopCause: kind === 'mine' ? after.digStop : undefined} : {}),
     distance: +distance.toFixed(2), rise: +(after.pos[1] - before.pos[1]).toFixed(2),
     health: +(after.health - before.health).toFixed(2), reward: 0
   }
@@ -501,8 +458,9 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   const reward = safety ?? Math.min(1, -.12 + .16 * progress + .24 * Number(newRegion) +
     .52 * Number(!!newLabels.length) + .27 * Number(fresh) + .18 * Number(distinct) + .8 * Number(newGrid) + information - cost)
   entry.reward = +reward.toFixed(3)
-  train(model, choice.inputs, {reward, effect, gain: !!gains.length, harm, step, night: before.nightStarted})
+  train(model, choice.inputs, {reward, effect, gain: !!gains.length, harm, step, night: before.nightStarted, unmeasured})
   awardSurvival(memory, before, entry, after)
+  observeMotion(memory, before, entry)
   advanceGoal(memory, before, choice, entry, after)
   recordStudy(memory, before, choice, entry)
   memory.recent = [...memory.recent.slice(-7), entry]

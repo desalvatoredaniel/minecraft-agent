@@ -10,7 +10,8 @@ import { openVault } from './vault.mjs'
 import { startWorld } from './world.mjs'
 import { startWatch } from './watch.mjs'
 import { recorder, audience, reflectAtDawn } from './record.mjs'
-import { beginStudy } from './science.mjs'
+import { beginStudy, questions } from './science.mjs'
+import { earlierRuns, studyTrials } from './inquiry.mjs'
 import { trackVitals, warning, recallSafety, newSafety } from './survival.mjs'
 import { trackAdventure } from './adventure.mjs'
 import { attention, trackCreatures } from './perception.mjs'
@@ -89,7 +90,14 @@ const adviserRest = 6 * 60 * 1000
 export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoad = overloaded) {
   let busy = false, ready, sample, restUntil = 0
   return (memory, view, signal) => {
-    if (signal.aborted || memory.version !== 2 || memory.lab?.active || busy || warning(memory, view) || awaitingReview(memory)) return
+    if (signal.aborted || memory.version !== 2 || memory.lab?.active || warning(memory, view) || awaitingReview(memory)) return false
+    if (busy) return true
+    // Leave an interval for spontaneous evidence. Safety and the daily
+    // review are handled separately, outside this routine study queue.
+    if (memory.steps - memory.lab?.history.at(-1)?.finished < 6) {
+      ready = undefined
+      return false
+    }
     // Keep experiment selection running when the optional language model
     // competes with the world. Compare elapsed real time with server ticks
     // over a long enough window to ignore the one-second clock granularity.
@@ -116,18 +124,21 @@ export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoa
           memory.steps >= from && memory.steps - from <= 12 && canTest(question, view, memory)) {
         if (last && prior?.reflection) last.reflection = prior.reflection
         lab.active = {...question, start: memory.steps + 1}
-        return
+        return false
       }
     }
+    const menu = questions(memory, view)
+    if (!menu.length) return false
     const requested = at, from = memory.steps
     const proposal = {version: memory.version, steps: from, model: {start: memory.model.start},
-      recent: memory.recent, trials: memory.trials, grids: memory.grids, lab: structuredClone(lab),
+      recent: memory.recent, trials: studyTrials(memory.trials), grids: memory.grids, lab: structuredClone(lab),
       dayMemory: memory.dayMemory}
     busy = true
-    prepare(proposal, view, signal, requested < restUntil ? noAdviser : undefined).then(() => {
+    prepare(proposal, view, signal, requested < restUntil ? noAdviser : undefined, menu).then(() => {
       if (!signal.aborted) ready = {proposal, from, requested}
       busy = false
     }, () => { busy = false })
+    return true
   }
 }
 
@@ -153,7 +164,7 @@ export async function explore({vault, join, signal, watch = null, research = nul
       }
       paused = false
       memory = vault.load()
-      let before, choice, after, result, deciding = false
+      let before, choice, after, result, deciding = false, researching = false
       try {
         if (!connection) {
           connection = join()
@@ -164,7 +175,7 @@ export async function explore({vault, join, signal, watch = null, research = nul
         deciding = true
         sunrise(memory, before, focus)
         if (research && focus === 'balanced' && !memory.lab?.active && !warning(memory, before) && !attention(before.contact)) {
-          await research(memory, before, signal)
+          researching = await research(memory, before, signal)
           const settings = vault.intention()
           if (signal.aborted || settings.mode !== 'run' || settings.focus !== focus) continue
           // My pose may have changed while the local language model ran.
@@ -173,7 +184,7 @@ export async function explore({vault, join, signal, watch = null, research = nul
           deciding = true
         }
         choice = choose(memory, before, focus)
-        if (research && focus === 'balanced' && !choice.study && !choice.goal && !choice.decision.safety && !choice.decision.encounter) choice.decision.researching = true
+        if (researching && !choice.study && !choice.goal && !choice.decision.safety && !choice.decision.encounter) choice.decision.researching = true
         show('Exploring · ' + (choice.decision.safety ? 'recovering' : focus), before, choice)
         deciding = false
         const started = performance.now()
@@ -272,7 +283,8 @@ async function main() {
     watch = audience(viewer, recorder(root, undefined, reflectAtDawn))
     console.log('Follow Pip in', path.join(dir, 'Thinking.md'))
     const vault = openVault(dir, memory => ({survival: priorSafety(root, memory), calendar: pastDays(root, memory),
-      goals: previousGoals(memory, recordedSteps(root, memory))}), true)
+      goals: previousGoals(memory, recordedSteps(root, memory)),
+      inquiries: earlierRuns(memory, recordedSteps(root, memory, undefined, Infinity))}), true)
     await explore({vault, watch, research: backgroundResearch(), join: () => connect(port, watch), signal,
       limit: args.length ? Number(args[1]) : Infinity})
     if (failed) throw Error('Local Minecraft server exited unexpectedly')

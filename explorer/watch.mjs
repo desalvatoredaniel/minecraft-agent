@@ -154,7 +154,7 @@ export function follow(bot, send) {
 export function snapshot(memory, status, view, choice, entry) {
   const previous = memory.lab?.history?.at(-1)
   const study = choice?.study
-  const measured = entry && !entry.interrupted && !entry.damage && !memory.survival?.alert && choice?.decision?.matching
+  const measured = entry && !entry.interrupted && !entry.unmeasured && !entry.damage && !memory.survival?.alert && choice?.decision?.matching
   const current = choice && {
     step: entry?.step ?? memory.steps + 1, kind: choice.action.kind, key: choice.key,
     reason: choice.reason, target: choice.action.target?.pos, grid: choice.action.grid,

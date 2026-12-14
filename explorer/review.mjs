@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { rehearse } from './brain.mjs'
 import { canTest } from './mind.mjs'
+import { unfinished } from './inquiry.mjs'
 import { warning } from './survival.mjs'
 
 const readable = s => s.replaceAll('_', ' ')
@@ -64,7 +65,7 @@ function collect(calendar, row, model = undefined) {
     row.recovered || row.first?.length || row.kind === 'craft' && row.effect ? 2 : surprise
   if (model) remember(book, row, weight, model)
   if (row.result === 'death') book.losses = [...(book.losses ?? []).slice(-5), {step: row.step, kind: row.kind}]
-  if (row.interrupted) return
+  if (row.interrupted || row.unmeasured || unfinished(row.result)) return
   book.completed++
   for (const label of row.first ?? []) if (!book.labels.includes(label)) book.labels.push(label)
   const stat = book.stats[row.kind] ??= {count: 0, effects: 0, harm: 0}
@@ -195,10 +196,10 @@ export function sunrise(memory, view, focus = 'balanced') {
   }
 }
 
-export function *recordedSteps(root, memory, day = undefined) {
+export function *recordedSteps(root, memory, day = undefined, days = 8) {
   const dir = path.join(root, 'runs/explorer/recordings')
   if (!fs.existsSync(dir)) return
-  for (const name of fs.readdirSync(dir).filter(n => /^Day \d+$/.test(n)).sort().slice(-8)) {
+  for (const name of fs.readdirSync(dir).filter(n => /^Day \d+$/.test(n)).sort().slice(-days)) {
     if (day && name !== reviewFile(day)) continue
     const file = path.join(dir, name, 'events.jsonl')
     if (!fs.existsSync(file)) continue

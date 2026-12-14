@@ -11,7 +11,7 @@ const home = path.resolve(import.meta.dirname, '..')
 const vaultPath = root => path.join(root, 'Minecraft Field Notes/First Contact')
 const cachePath = root => path.join(root, 'runs/explorer/sunrise')
 const positive = n => Number.isSafeInteger(n) && n > 0
-const revision = 2 // Link earlier morning trials to their measured results.
+const revision = 3 // Recount completed observations without stopped actions.
 
 function checkpoint(root) {
   const fence = String.fromCharCode(96).repeat(3)

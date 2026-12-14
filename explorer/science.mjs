@@ -1,12 +1,14 @@
 // Local language advice can select a finite, observable experiment. It never
 // sets a control, writes memory, supplies facts, or decides whether a test worked.
 import { recallPattern } from './notebook.mjs'
+import { opportunities } from './layouts.mjs'
+import { context, finishMotion, keyOf, motionOpen, openQuestion, unfinished } from './inquiry.mjs'
 
 const model = 'qwen3:8b'
 const endpoint = 'http://127.0.0.1:11434/api/chat'
 const movement = ['walk', 'jump', 'swim']
 const unique = values => [...new Set(values)]
-const count = (memory, key) => memory.trials[key]?.since?.attempts ?? 0
+const count = (memory, key) => memory.trials[key]?.observed?.attempts ?? memory.trials[key]?.since?.attempts ?? 0
 const avg = rows => +(rows.reduce((s, row) => s + row.distance, 0) / rows.length).toFixed(2)
 const readable = label => label.replaceAll('_', ' ')
 
@@ -29,36 +31,49 @@ export function questions(memory, view) {
   const surfaces = unique(view.blocks.filter(b => b.distance <= 4).map(b => b.name))
   const items = Object.keys(view.inventory)
   const loose = unique(view.drops.map(d => d.name))
-  const recent = memory.recent.filter(r => r.step >= (memory.model?.start ?? Infinity) && !r.interrupted)
+  const recent = memory.recent.filter(r => r.step >= (memory.model?.start ?? Infinity) &&
+    !r.interrupted && !r.unmeasured && !unfinished(r.result))
   const history = memory.lab?.history || []
   const recentTopics = history.slice(-2).map(q => q.family)
   const choices = []
   const order = (all, trials) => all.sort((a, b) => trials(a) - trials(b))[0]
+  const open = key => openQuestion(memory, key)
   const attempts = name => history.filter(q => q.item === name).length
   if (items.length) {
-    const item = order([...items], attempts)
     const large = surfaces.some(label => memory.grids?.[label]?.side === 3)
-    choices.push({family: 'combine', item, limit: 3, side: large ? 3 : 2})
-  }
-  if (surfaces.length) {
-    const object = order([...surfaces], name => count(memory, 'mine ' + name))
-    choices.push({family: 'surface', object, limit: 3})
-    choices.push({family: 'use', object: order(surfaces, name => count(memory, 'use ' + name)), limit: 2})
-    if (items.length) {
-      const pair = order(surfaces.flatMap(object => items.map(item => ({object, item}))),
-        p => count(memory, 'place ' + p.item + ' against ' + p.object))
-      choices.push({family: 'attach', ...pair, limit: 3})
+    for (const side of large ? [3, 2] : [2]) {
+      const left = opportunities(memory, view.inventory, side)
+      const item = order(items.filter(name => left.has(name)), attempts)
+      if (!item) continue
+      choices.push({family: 'combine', item, limit: left.get(item), side})
+      break
     }
   }
-  if (loose.length) choices.push({family: 'collect', object: loose[0], limit: 1})
-  choices.push({family: 'compare', wet: view.wet, controls: view.wet ? ['jump', 'swim'] : ['walk', 'jump'], limit: 4})
-  choices.push({family: 'survey', limit: 8})
+  if (surfaces.length) {
+    for (const [family, prefix, limit] of [['surface', 'mine ', 3], ['use', 'use ', 2]]) {
+      const object = order(surfaces.filter(s => open(prefix + s)), name => count(memory, prefix + name))
+      if (object) choices.push({family, object, limit})
+    }
+    if (items.length) {
+      const key = p => 'place ' + p.item + ' against ' + p.object
+      const pairs = surfaces.flatMap(object => items.map(item => ({object, item})))
+      const pair = order(pairs.filter(p => open(key(p))), p => count(memory, key(p)))
+      if (pair) choices.push({family: 'attach', ...pair, limit: 3})
+    }
+  }
+  const object = loose.find(name => open('pickup ' + name))
+  if (object) choices.push({family: 'collect', object, limit: 1})
+  const scene = context(view)
+  if (motionOpen(memory, 'compare', scene)) choices.push({family: 'compare', scene, wet: view.wet,
+    controls: view.wet ? ['jump', 'swim'] : ['walk', 'jump'], limit: 4})
+  if (motionOpen(memory, 'survey', scene)) choices.push({family: 'survey', scene, limit: 8})
 
   // An earlier prediction failed. Offer a replication only if its inputs are
   // still available. A surprising result never becomes an asserted fact.
   for (const row of [...recent].reverse()) {
     const p = row.decision?.prediction?.effect
-    if (p == null || Math.abs(p - Number(row.effect)) < .65 || row.study?.family === 'repeat') continue
+    const changed = memory.trials[row.key]?.changedAt === row.step
+    if (p == null || !open(row.key) || (!changed && Math.abs(p - Number(row.effect)) < .65) || row.study?.family === 'repeat') continue
     if (history.some(q => q.origin === row.step)) continue
     const key = row.key
     const available = (['mine', 'use'].includes(row.kind) && surfaces.some(s => key === row.kind + ' ' + s)) ||
@@ -68,10 +83,12 @@ export function questions(memory, view) {
         row.grid.every(s => !s || view.inventory[s] >= row.grid.filter(x => x === s).length)) ||
       (movement.includes(row.kind) && key.includes(view.wet ? '· wet,' : '· dry,'))
     if (!available) continue
-    choices.push({family: 'repeat', key, control: row.kind, origin: row.step, grid: row.grid, prior: !!row.effect, estimate: Math.round(p * 100), limit: 2})
+    choices.push({family: 'repeat', key, control: row.kind, origin: row.step, grid: row.grid, prior: !!row.effect,
+      estimate: Math.round(p * 100), limit: 2})
     break
   }
-  const available = choices.filter(q => !recentTopics.includes(q.family))
+  const available = choices.filter(q => !recentTopics.includes(q.family) ||
+    memory.trials[keyOf(q)]?.changedAt > (history.at(-1)?.finished ?? 0))
   return available.length ? available : choices
 }
 
@@ -166,10 +183,11 @@ export async function consult(options, previous, signal, request = fetch) {
     reflection: previous ? clean(firstQuestion(reply.reflection)) : ''}
 }
 
-export async function beginStudy(memory, view, signal, advisor = consult) {
+export async function beginStudy(memory, view, signal, advisor = consult, menu = undefined) {
   const lab = memory.lab ??= {history: []}
   if (lab.active || memory.version !== 2) return
-  const options = questions(memory, view)
+  const options = menu ?? questions(memory, view)
+  if (!options.length) return
   for (const option of options) {
     const pattern = recallPattern(memory.dayMemory, option)
     if (pattern) option.pattern = pattern
@@ -207,10 +225,13 @@ export function studyBadge(q) {
 export function recordStudy(memory, before, choice, entry) {
   const lab = memory.lab, q = lab?.active
   if (!q) return
-  if (entry.result === 'death' || entry.damage || entry.beforeDamage || choice.decision?.safety || memory.survival?.alert) {
+  const matching = choice.study && (choice.decision?.matching ?? matches(q, choice.action, choice.key, before))
+  const stopped = entry.unmeasured && matching
+  if (stopped || entry.result === 'death' || entry.damage || entry.beforeDamage || choice.decision?.safety || memory.survival?.alert) {
     q.finished = entry.step
     q.verdict = 'Inconclusive'
-    q.measurements = 'I stopped the study to recover. I kept the ' + q.trials.length + ' earlier measurements.'
+    q.measurements = (stopped ? 'The action stopped before I could measure its effect.' : 'I stopped the study to recover.') +
+      ' I kept the ' + q.trials.length + ' earlier measurements.'
     entry.conclusion = {start: q.start, question: q.question, findings: q.measurements, verdict: q.verdict,
       steps: q.trials.map(t => t.step)}
     lab.history = [...lab.history.slice(-11), q]
@@ -219,9 +240,10 @@ export function recordStudy(memory, before, choice, entry) {
   }
   if (!choice.study) return
   entry.study = studyBadge(q)
-  if (entry.interrupted) return
-  if (matches(q, choice.action, choice.key, before)) {
+  if (entry.interrupted || entry.unmeasured) return
+  if (matching) {
     q.trials.push({step: entry.step, kind: entry.kind, key: entry.key, effect: !!entry.effect,
+      ...(q.scene ? {scene: context(before)} : {}),
       distance: entry.distance, gain: entry.changes.some(x => x.startsWith('+')), newRegion: entry.newRegion, first: !!entry.first.length})
   } else q.offTopic++
   const rows = q.trials
@@ -253,6 +275,7 @@ export function recordStudy(memory, before, choice, entry) {
   q.measurements = findings
   q.verdict = result == null || rows.length < q.limit ? 'Inconclusive' :
     q.expect === undefined ? 'Measured' : result === q.expect ? 'Consistent with prediction' : 'Contradicted prediction'
+  finishMotion(lab, q, result)
   entry.conclusion = {start: q.start, question: q.question, findings, verdict: q.verdict, steps: rows.map(r => r.step)}
   lab.history = [...lab.history.slice(-11), q]
   delete lab.active

@@ -92,7 +92,7 @@ function update(weights, sample) {
   const {x, value, effect, gain} = sample
   const {hidden, out} = forward(weights, x)
   // Huber loss for return, binary cross-entropy for immediate outcomes.
-  const delta = [clamp(value - out[0]), .55 * (effect - out[1]), .55 * (gain - out[2])]
+  const delta = [clamp(value - out[0]), sample.unmeasured ? 0 : .55 * (effect - out[1]), .55 * (gain - out[2])]
   for (let j = 0; j < HIDDEN; j++) {
     let gradient = 0
     for (let k = 0; k < OUTPUTS; k++) {
@@ -112,6 +112,7 @@ export function train(model, inputs, outcome) {
   const weights = unpack(model)
   const sample = {x: inputs, value: reward, effect: +effect, gain: +gain, terminal,
     step: outcome.step, night: outcome.night, harm}
+  if (outcome.unmeasured) sample.unmeasured = true
   const replay = model.replay
   for (let age = 1; age <= (harm ? 8 : 2); age++) {
     const prev = replay.at(-age)

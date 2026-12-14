@@ -15,6 +15,16 @@ export function choiceLabel(d) {
   return d.exploring ? 'Random trial' : 'Model pick'
 }
 
+// An ordinary action has an observation, not a new study. Preserve the
+// punctuation and the decimal point in measured distances.
+export function thoughtLine(step) {
+  if (step?.goal?.pursuit === 'pursue') return step.goal.question
+  if (step?.study?.question) return step.study.question
+  const reason = (step?.reason ?? '').replaceAll('_', ' ')
+  const boundary = reason.search(/[.?!](?=\s|$)/)
+  return boundary < 0 ? reason : reason.slice(0, boundary + 1)
+}
+
 // Positions are relative to Pip's gaze. The free camera can face elsewhere.
 export function contactNotice(c) {
   if (!Number.isFinite(c?.offset) || Math.abs(c.offset) > 180) return null

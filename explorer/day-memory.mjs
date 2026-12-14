@@ -1,5 +1,6 @@
 // Compress outcomes, never prompts, into counts with references to real steps.
 // Neither adviser has access to the journal text, names, actions or weights.
+import { unfinished } from './inquiry.mjs'
 export const sorter = 'qwen3:1.7b'
 export const reviewer = 'qwen3:8b'
 const controls = new Set(['walk', 'jump', 'turn', 'swim', 'mine', 'place', 'pickup', 'use', 'attack', 'craft'])
@@ -21,7 +22,7 @@ function retest(rows, first, end) {
   const [a, b] = result.steps
   if (![a, b].every(positive) || a < q.start || a >= b || b !== end.step) return
   const start = rows[a - first]
-  if (start?.key !== end.key || !validKey(end.key) || start.interrupted || end.interrupted ||
+  if (start?.key !== end.key || !validKey(end.key) || start.interrupted || start.unmeasured || unfinished(start.result) || end.interrupted ||
       start.study?.start !== q.start || start.study?.origin !== q.origin || start.study?.source !== q.source ||
       typeof start.effect !== 'boolean' || typeof end.effect !== 'boolean') return
   return {day, origin: q.origin, key: end.key, steps: [a, b], effects: Number(start.effect) + Number(end.effect),
@@ -39,7 +40,7 @@ export function measure(day, rows) {
     summary.last = r.step
     summary.total++
     if (r.result === 'death') summary.deaths++
-    if (r.interrupted) { summary.interrupted++; continue }
+    if (r.interrupted || r.unmeasured || unfinished(r.result)) { summary.interrupted++; continue }
     summary.discoveries += Array.isArray(r.first) ? r.first.length : 0
     if (r.conclusion && r.conclusion.verdict !== 'Inconclusive') {
       summary.experiments++
@@ -220,11 +221,12 @@ export function dailyText(summary, selection, history, retrospective) {
         ' through ' + stepLink(prior.last) + '. ' : 'First recorded day for this test. ') + examples(r) + '.')
   }
   if (!rows.length) lines.push('No completed trials to compare.')
-  if (rows.length) lines.push('', '## To check next', '',
-    'If I try **' + readable(rows[0].key) + '** again, will the result hold?' +
-    (selection.origin ? ' Based on ' + stepLink(selection.origin) + '.' : ''))
+  if (rows.length && selection.origin) lines.push('', '## To check next', '',
+    'If I try **' + readable(rows[0].key) + '** again, will the result hold? Based on ' + stepLink(selection.origin) + '.')
+  else if (rows.length) lines.push('', '## To watch for', '',
+    'Keep **' + readable(rows[0].key) + '** in mind if the evidence changes. No trial is queued from this comparison.')
   lines.push('', 'Evidence selected by ' + (selection.sorted ? sorter : 'local rules') +
-    '. Follow-up selected by ' + (selection.reviewed ? reviewer : 'local rules') + '.',
+    (selection.origin ? '. Follow-up selected by ' : '. Reviewed by ') + (selection.reviewed ? reviewer : 'local rules') + '.',
     'The counts come from play. A result after an action can be coincidental.', '')
   return lines.join('\n')
 }

@@ -5,6 +5,7 @@ import { unpack } from './brain.mjs'
 import { recordDay, reviewFile, reviewText } from './review.mjs'
 import { contactNotice } from '../watch/hud.js'
 import { notebook } from './notebook.mjs'
+import { agreement, applyRuns, settled } from './inquiry.mjs'
 
 const instructions = `---
 mode: run
@@ -50,6 +51,7 @@ function outcome(entry) {
     ? 'I died during this attempt.' : 'I lost contact before I could verify the result.'
   const change = [entry.result, 'horizontal travel ' + entry.distance, 'health change ' + entry.health]
   if (entry.damage) change.push('took ' + entry.damage + ' damage in ' + entry.hits + (entry.hits === 1 ? ' hit' : ' hits'))
+  if (entry.unmeasured) change.push('inconclusive' + (entry.stopCause ? ' · stopped by ' + entry.stopCause : ''))
   if (entry.airChange) change.push('air ' + entry.air + '/20')
   if (entry.recovered) change.push(entry.recovered + ' stable steps, resuming exploration')
   if (entry.kills?.length) change.push(...entry.kills.map(k => 'confirmed ' + k.name + ' kill, +' + k.bonus + ' to ' + link(k.step)))
@@ -88,6 +90,19 @@ function questions(memory) {
   const lines = ['# Questions', '', '[[Thinking]] · [[Learning]] · [[Discoveries]]', '',
     'The local language model proposes tests with anonymous labels. Guesses and follow-up questions are speculative. The game supplies the measurements.', '']
   if (lab.active) lines.push('## In progress', '', ...investigation(lab.active))
+  const onHold = Object.keys(memory.trials).filter(key => settled(memory, key) &&
+    /^(mine|use|place|pickup|craft|jump|walk|swim) /.test(key))
+    .sort((a, b) => memory.trials[b].observed.last - memory.trials[a].observed.last).slice(0, 3)
+  if (onHold.length) {
+    lines.push('## Set aside for now', '', 'At least ' + agreement +
+      ' results in a row agreed. I can still try these freely. A different outcome reopens the question.', '')
+    for (const key of onHold) {
+      const t = memory.trials[key]
+      lines.push('- ' + key.replaceAll('_', ' ').replaceAll('[', '(').replaceAll(']', ')') +
+        ' · ' + (t.run > 0 ? 'effect' : 'no effect') + ' · ' + link(t.observed.last))
+    }
+    lines.push('')
+  }
   for (const q of [...lab.history].reverse()) {
     lines.push('## Study ' + q.start, '', ...investigation(q),
       '**' + q.verdict + '** · ' + q.measurements, '',
@@ -113,7 +128,7 @@ function learning(memory) {
     if (!d) continue
     rows.push('| ' + tableLink(entry.step) + ' | ' + entry.key + ' | ' + (d.exploring ? 'Explore' : 'Model') +
       ' | ' + (d.prediction ? Math.round(d.prediction.effect * 100) + '%' : '—') +
-      ' | ' + (entry.interrupted ? entry.result : entry.effect ? 'Yes' : 'No') + ' | ' + (entry.reward ?? '—') + ' |')
+      ' | ' + (entry.interrupted || entry.unmeasured ? entry.result : entry.effect ? 'Yes' : 'No') + ' | ' + (entry.reward ?? '—') + ' |')
   }
   return rows.join('\n') + '\n'
 }
@@ -129,12 +144,14 @@ function discoveries(memory) {
   }
   rows.push('', '## Experiments', '',
     'An effect means measurable travel, a different kind of surface after turning, a changed target, a placement, a matching pickup or a crafted output. Counts describe observations. Other events can happen at the same time.', '',
-    '| Attempt | Effects / tries | Health losses | Last observed effect |', '| --- | ---: | ---: | --- |')
+    'All tries include stopped actions. The measured column includes only completed trials in the recorded training history.', '',
+    '| Attempt | All tries | Effects / measured | Health losses | Last observed effect |', '| --- | ---: | ---: | ---: | --- |')
   for (const [key, stat] of Object.entries(memory.trials)) {
     const example = stat.example
     const nearby = example?.nearby?.length ? ' · nearby drops ' + list(example.nearby) : ''
     const evidence = example ? tableLink(example.step) + ' ' + list([example.result, ...example.changes]) + nearby : '—'
-    rows.push('| ' + key + ' | ' + stat.effects + ' / ' + stat.attempts + ' | ' + stat.harm + ' | ' + evidence + ' |')
+    const rate = stat.observed?.attempts ? stat.observed.effects + ' / ' + stat.observed.attempts : '—'
+    rows.push('| ' + key + ' | ' + stat.attempts + ' | ' + rate + ' | ' + stat.harm + ' | ' + evidence + ' |')
   }
   return rows.join('\n') + '\n'
 }
@@ -277,6 +294,7 @@ export function openVault(root, recall = undefined, daily = false) {
     if (!memory.survival && baseline?.survival) memory.survival = structuredClone(baseline.survival)
     if (!memory.goals && baseline?.goals) memory.goals = structuredClone(baseline.goals)
     if (!memory.calendar?.edition && baseline?.calendar) memory.calendar = structuredClone(baseline.calendar)
+    applyRuns(memory, baseline?.inquiries)
     reviews(memory)
     previous = memory.steps
     delete memory.lastEntry
@@ -303,7 +321,8 @@ export function openVault(root, recall = undefined, daily = false) {
     if (choice?.decision?.researching) lines.push('I am exploring freely while the next question takes shape.', '')
     const notice = contactNotice(view?.contact)
     if (notice) lines.push('**Awareness** ' + notice, '')
-    if (choice) lines.push(choice.decision?.safety ? '## Recovering' : choice.decision?.encounter ? '## Nearby movement' : '## Next experiment',
+    if (choice) lines.push(choice.decision?.safety ? '## Recovering' : choice.decision?.encounter ? '## Nearby movement' :
+      choice.study || choice.goal?.pursuit === 'pursue' ? '## Next experiment' : '## Free exploration',
       '', '**' + label(choice) + '**', '', prediction(choice.decision), '', choice.reason, '')
     const last = memory.recent.at(-1)
     if (last) {

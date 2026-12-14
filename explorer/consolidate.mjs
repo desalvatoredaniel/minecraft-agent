@@ -11,6 +11,7 @@ const home = path.resolve(import.meta.dirname, '..')
 const vaultPath = root => path.join(root, 'Minecraft Field Notes/First Contact')
 const cachePath = root => path.join(root, 'runs/explorer/sunrise')
 const positive = n => Number.isSafeInteger(n) && n > 0
+const revision = 2 // Link earlier morning trials to their measured results.
 
 function checkpoint(root) {
   const fence = String.fromCharCode(96).repeat(3)
@@ -33,12 +34,12 @@ export function recordedDay(file, day) {
   return measure(day, rows)
 }
 
-function readCache(file, stamp, day) {
+function readCache(file, day) {
   if (!fs.existsSync(file)) return
   try {
     const json = gunzipSync(fs.readFileSync(file), {maxOutputLength: 8 * 1024 * 1024})
     const {hash, data} = JSON.parse(json.toString('utf8'))
-    if (hash === digest(JSON.stringify(data)) && data.stamp === stamp && data.summary.day === day) return data
+    if (hash === digest(JSON.stringify(data)) && data.summary.day === day) return data
   } catch { /* Rebuild damaged derived data from the original event log. */ }
 }
 
@@ -71,47 +72,57 @@ export async function consolidate(root, signal, consult = ask, archive = true) {
   const result = {days: 0, built: 0, latest: 0, sorted: false, reviewed: false, pages: 0,
     original: 0, compact: 0, skipped: 0, busy: false}
   const state = checkpoint(root)
-  if (!state || !fs.existsSync(recording)) return result
+  if (!state) return result
+  if (!fs.existsSync(recording)) return {...result, skipped: state.last ? 1 : 0}
   const release = acquire(cache)
   if (!release) return {...result, busy: true}
   try {
     const days = fs.readdirSync(recording).map(s => Number(/^Day (\d+)$/.exec(s)?.[1]))
       .filter(n => positive(n) && n < state.today).sort((a, b) => a - b)
     const history = new Map()
-    const recent = []
-    let latest, through = 0, contiguous = true
+    const recent = [], briefs = [], receipts = []
+    let latest, through = 0
+    // A bad recording must not replace a good comparison with a partial
+    // one, or cache a model choice based on an incomplete history.
+    const gap = () => ({...result, skipped: result.skipped + 1})
+    if (days.at(-1) !== state.last?.day) return gap()
     for (const day of days) {
       signal.throwIfAborted()
       const name = dayName(day)
       const file = path.join(recording, name, 'events.jsonl')
       const saved = path.join(cache, name + '.json.gz')
-      if (!fs.existsSync(file)) { result.skipped++; contiguous = false; continue }
+      if (!fs.existsSync(file)) return gap()
+      const expected = through ? through + 1 : state.start
+      const newest = day === state.last?.day
+      const fits = s => s.first === expected && s.last < state.first &&
+        (!newest || s.last === state.last.last && s.last + 1 === state.first)
       const info = fs.statSync(file)
       const stamp = [info.size, info.mtimeMs, state.start].join('/')
-      let record = readCache(saved, stamp, day)
-      if (!record) {
+      let record = readCache(saved, day)
+      if (record?.stamp !== stamp || record.revision !== revision) {
         let summary
         try { summary = recordedDay(file, day) }
-        catch { result.skipped++; contiguous = false; continue }
-        if (summary.first < state.start || summary.last >= state.first) {
-          result.skipped++; contiguous = false; continue
+        catch { return gap() }
+        if (!fits(summary)) return gap()
+        // A restored recording may have a different modification time.
+        // Reuse the original decision if every measurement still agrees.
+        const comparable = record?.revision ? summary : {...summary, retest: undefined}
+        if (record && JSON.stringify(comparable) === JSON.stringify(record.summary)) {
+          record = {...record, revision, stamp, summary}
+        } else {
+          const pending = newest ? state.pending : []
+          const selection = await chooseEvidence(summary, history, pending, signal, newest ? consult : null)
+          record = {revision, stamp, summary, selection, retrospective: !newest || state.step - state.first > 150}
+          result.built++
         }
-        const newest = day === state.last?.day && summary.last === state.last.last && summary.last + 1 === state.first
-        const pending = newest ? state.pending : []
-        const selection = await chooseEvidence(summary, history, pending, signal, newest ? consult : null)
         signal.throwIfAborted()
-        const data = {stamp, summary, selection, retrospective: !newest || state.step - state.first > 150}
         const still = fs.statSync(file)
         if (still.size !== info.size || still.mtimeMs !== info.mtimeMs) throw Error('Recording changed during review')
-        atomic(saved, gzipSync(JSON.stringify({hash: digest(JSON.stringify(data)), data})))
-        record = data
-        result.built++
+        receipts.push({saved, bytes: gzipSync(JSON.stringify({hash: digest(JSON.stringify(record)), data: record}))})
       }
       const {summary, selection, retrospective} = record
-      if (summary.first !== (through ? through + 1 : state.start)) contiguous = false
-      if (summary.last >= state.first || summary.first <= through) { result.skipped++; contiguous = false; continue }
-      const note = dailyText(summary, selection, history, retrospective)
-      if (!saveNote(vault, path.join('Briefs', name), note)) result.skipped++
+      if (!fits(summary)) return gap()
+      briefs.push({name, text: dailyText(summary, selection, history, retrospective)})
       remember(history, summary)
       recent.push(day)
       latest = record
@@ -119,16 +130,22 @@ export async function consolidate(root, signal, consult = ask, archive = true) {
       result.days++
       result.latest = day
     }
-    if (!latest || through + 1 !== state.first || state.last?.day !== latest.summary.day || state.last.last !== through) return result
+    if (!latest) return state.last ? gap() : result
+    if (through + 1 !== state.first || state.last?.day !== latest.summary.day || state.last.last !== through) return gap()
     const current = checkpoint(root)
     if (!current || current.first !== state.first || current.today !== state.today || current.step < state.step) return result
+    for (const {saved, bytes} of receipts) atomic(saved, bytes)
+    for (const {name, text} of briefs) {
+      signal.throwIfAborted()
+      if (!saveNote(vault, path.join('Briefs', name), text)) result.skipped++
+    }
     if (!saveNote(vault, 'Long-term memory', longText(history, recent))) result.skipped++
     if (!saveIndex(vault, latest.summary, latest.selection, history)) result.skipped++
     result.sorted = latest.selection.sorted
     result.reviewed = latest.selection.reviewed
     // Never rewrite an active or mixed page, a legacy page, an unrecorded
     // stretch, or a partial journal. Archive only after committing the notes.
-    if (archive && contiguous && !result.skipped && !fs.existsSync(path.join(cache, 'keep-full-pages'))) {
+    if (archive && !result.skipped && !fs.existsSync(path.join(cache, 'keep-full-pages'))) {
       for (const page of pageNumbers(root)) {
         signal.throwIfAborted()
         if ((page - 1) * 100 + 1 < state.start || page * 100 >= state.first) continue

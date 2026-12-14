@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
+import { gzipSync, gunzipSync } from 'node:zlib'
 import { consolidate, restoreJournal } from './consolidate.mjs'
-import { compactPage, readStep, restorePage } from './journal-archive.mjs'
+import { compactPage, readStep, restorePage, digest } from './journal-archive.mjs'
 import { dayName } from './day-memory.mjs'
 import { notebook } from './notebook.mjs'
 import { openVault } from './vault.mjs'
@@ -114,9 +115,90 @@ test('a torn recording or missing day never licenses compression', async t => {
     if (mode === 'missing') fs.unlinkSync(file)
     if (mode === 'gap') f.write(file, fs.readFileSync(file, 'utf8').split('\n').slice(3).join('\n'))
     if (mode === 'torn') fs.appendFileSync(file, '{"type":"end"')
-    assert.equal((await consolidate(f.root, signal, null)).pages, 0)
+    let calls = 0
+    const result = await consolidate(f.root, signal, async () => { calls++; return [] })
+    assert.equal(calls, 0)
+    assert.equal(result.pages, 0)
+    assert.equal(result.skipped, 1)
+    assert.equal(fs.existsSync(f.file('Long-term memory')), false)
     assert.equal(fs.readFileSync(f.journal, 'utf8'), f.source)
   }
+})
+
+test('a missing or shortened recording cannot overwrite the last complete index, briefs or daily selection', async t => {
+  for (const mode of ['missing old day', 'short early day', 'short latest day']) {
+    const f = fixture(t)
+    const done = await consolidate(f.root, signal, null, false)
+    assert.equal(done.skipped, 0)
+    const read = () => [f.text('Briefs/Day 00001'), f.text('Briefs/Day 00002'), f.text('Long-term memory'),
+      fs.readFileSync(path.join(f.vault, 'Memory index.json'), 'utf8'),
+      fs.readFileSync(path.join(f.runs, 'sunrise', 'Day 00001.json.gz')),
+      fs.readFileSync(path.join(f.runs, 'sunrise', 'Day 00002.json.gz'))]
+    const before = read()
+    const file = f.events(mode === 'short latest day' ? 2 : 1)
+    const recording = fs.readFileSync(file, 'utf8')
+    if (mode === 'missing old day') fs.renameSync(path.dirname(file), path.join(f.runs, 'missing'))
+    else f.write(file, recording.split('\n').slice(0, -3).join('\n') + '\n')
+    const failed = await consolidate(f.root, signal, null)
+    assert.equal(failed.skipped, 1)
+    assert.equal(failed.pages, 0)
+    assert.deepEqual(read(), before)
+    f.write(file, recording)
+    let calls = 0
+    const recovered = await consolidate(f.root, signal, async (model, options) => { calls++; return options })
+    assert.equal(calls, 0)
+    assert.equal(recovered.built, 0)
+    assert.equal(recovered.skipped, 0)
+    assert.equal(recovered.pages, 1)
+    assert.deepEqual(read().slice(0, 4), before.slice(0, 4))
+  }
+})
+
+test('restoring unchanged measurements keeps the original two-model decision while corrected outcomes get a new comparison', async t => {
+  const f = fixture(t)
+  let calls = 0
+  const advise = async (model, options) => {
+    calls++
+    return model.endsWith('8b') ? [options.find(o => o.origin === 199)] : options
+  }
+  await consolidate(f.root, signal, advise, false)
+  const file = f.events(2)
+  const before = f.text('Briefs/Day 00002')
+  fs.appendFileSync(file, '\n')
+  const restored = await consolidate(f.root, signal, advise, false)
+  assert.equal(calls, 2)
+  assert.equal(restored.built, 0)
+  assert.equal(f.text('Briefs/Day 00002'), before)
+  f.write(file, fs.readFileSync(file, 'utf8').replace('"effect":true', '"effect":false'))
+  const corrected = await consolidate(f.root, signal, advise, false)
+  assert.equal(corrected.built, 1)
+  assert.equal(calls, 4)
+  assert.notEqual(f.text('Briefs/Day 00002'), before)
+})
+
+test('existing reviews gain measured retest links without asking either model to rewrite history', async t => {
+  const f = fixture(t)
+  const file = f.events(2)
+  const events = fs.readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  const study = {start: 101, source: 'Day 1 review', origin: 3, expect: true, family: 'repeat'}
+  events[0].data.study = events[2].data.study = study
+  events[2].data.conclusion = {start: 101, steps: [101, 103], verdict: 'Consistent with prediction'}
+  f.write(file, events.map(e => JSON.stringify(e)).join('\n') + '\n')
+  await consolidate(f.root, signal, null, false)
+  const cache = path.join(f.runs, 'sunrise', 'Day 00002.json.gz')
+  const {data} = JSON.parse(gunzipSync(fs.readFileSync(cache)).toString())
+  assert.equal(data.summary.retest.origin, 3)
+  delete data.revision
+  delete data.summary.retest
+  f.write(cache, gzipSync(JSON.stringify({hash: digest(JSON.stringify(data)), data})))
+  let calls = 0
+  const restored = await consolidate(f.root, signal, async (_, options) => { calls++; return options }, false)
+  assert.equal(calls, 0)
+  assert.equal(restored.built, 0)
+  const added = JSON.parse(gunzipSync(fs.readFileSync(cache)).toString()).data
+  assert.deepEqual(added.selection, data.selection)
+  assert.deepEqual(added.summary.retest.steps, [101, 103])
+  assert.match(f.text('Briefs/Day 00002'), /Step 3.+Step 101.+Step 103.+At least one matched/)
 })
 
 test('short-term memory separates the suggested check from a different trial and refreshes immediately on its result', async t => {

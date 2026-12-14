@@ -120,12 +120,15 @@ try {
   const edit = async action => {
     const before = sense(bot)
     const result = await perform(bot, action)
-    return learn(edits, before, {action, key: action.kind + ' ' + action.target.name, decision: {},
+    const key = action.kind === 'place' ? 'place ' + action.item + ' against ' + action.target.name :
+      action.kind + ' ' + action.target.name
+    return learn(edits, before, {action, key, decision: {},
       inputs: encode(action.kind, []), reason: 'fixture'}, result, sense(bot))
   }
   const put = {kind: 'place', item: 'oak_button', target: support, placed: undefined}
   const placement = await edit(put)
   assert.equal(placement.result, 'Placement observed')
+  assert.equal(edits.trials[placement.key].example.placed, put.item)
   const attached = sense(bot).blocks.find(b => b.name === 'oak_button')
   assert.ok(attached, 'can reidentify a non-colliding attachment')
   assert.deepEqual(put.placed, {pos: attached.pos, name: attached.name})
@@ -147,6 +150,24 @@ try {
   assert.ok(!sense(bot).blocks.some(b => b.pos.join() === support.pos.join() && b.name === support.name))
   assert.ok(!slow.changes.some(change => change.endsWith(' ' + support.name)))
   console.log('PASS measured a slow surface change independently of inventory gain')
+  // Reproduce the distinction observed on Day 46. Only this disposable
+  // fixture supplies the material. The policy never receives a mapping.
+  send('setblock 0 149 -2 grass_block')
+  send('give ObserverTest bone_meal 1')
+  await fixture('surface trial', () => block(149, -2) === 'grass_block' && holding('bone_meal', 1))
+  await bot.look(0, 0, true)
+  const soil = sense(bot).blocks.find(b => b.name === 'grass_block' && b.pos.join() === '0,149,-2')
+  assert.ok(soil)
+  const applied = await edit({kind: 'place', item: 'bone_meal', target: soil})
+  const changed = block(150, -2)
+  assert.ok(changed && changed !== 'air' && changed !== 'bone_meal')
+  assert.equal(applied.result, 'Surface changed to ' + changed)
+  assert.equal(applied.effect, false)
+  assert.equal(edits.trials[applied.key].example, undefined)
+  assert.deepEqual(edits.trials[applied.key].response, {name: changed, step: applied.step})
+  assert.ok(applied.changes.includes('-1 bone_meal'))
+  console.log('PASS observed a different surface without claiming a placement:', changed)
+  send('setblock 0 149 -2 stone')
   send('setblock 0 150 -1 air')
   send('setblock 0 150 -2 air')
   send('summon zombie 0.5 150 -1.5 {NoAI:1b,Health:1.0f,PersistenceRequired:1b}')

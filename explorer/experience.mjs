@@ -56,6 +56,15 @@ function change(action) {
   }
 }
 
+// Only accept a response for this face. An explicit server observation
+// takes precedence over a later glimpse of the same position.
+export function placementLabel(action, after) {
+  const target = change(action)
+  if (target?.kind !== 'place') return
+  const observed = action.placed ?? after.blocks.find(b => here(target.pos, b.pos))
+  if (position(observed?.pos) && here(target.pos, observed.pos)) return observed.name
+}
+
 export function previousChange(memory, action, step = memory.steps + 1) {
   if (!memory.experience?.edits.length) return
   const next = change(action)
@@ -85,19 +94,14 @@ export function feedback(memory, before, choice, entry, after, gains, safety = f
   for (const name of names) state.held.push({name, step: entry.step})
   state.held = state.held.slice(-256)
 
+  // learn() has already checked the exact destination and label before
+  // treating a placement as a successful edit.
   const edit = entry.effect && change(action)
   let returnOf
   if (edit) {
-    // A requested placement alone is insufficient. Use the server event or
-    // a matching surface visible at the destination after the action.
-    const confirmed = action.kind === 'mine' || (action.placed?.name === edit.name &&
-      position(action.placed.pos) && here(action.placed.pos, edit.pos)) ||
-      after.blocks.some(b => b.name === edit.name && here(edit.pos, b.pos))
-    if (confirmed) {
-      returnOf = previousChange(memory, action, entry.step)
-      state.edits = state.edits.filter(row => recent(row) && !here(row.pos, edit.pos))
-      state.edits.push({...edit, step: entry.step})
-    }
+    returnOf = previousChange(memory, action, entry.step)
+    state.edits = state.edits.filter(row => recent(row) && !here(row.pos, edit.pos))
+    state.edits.push({...edit, step: entry.step})
   }
   // Invalidate changed labels, including changes made outside this action.
   // An unseen position might just be behind us. Absence is not an observation.

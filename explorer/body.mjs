@@ -179,6 +179,7 @@ async function mine(bot, block, face, interrupted) {
 }
 
 async function place(bot, block, face, action) {
+  delete action.placed
   const name = action.item
   const item = bot.inventory.items().find(stack => stack.name === name)
   if (!item) return 'Item no longer in inventory'
@@ -195,7 +196,10 @@ async function place(bot, block, face, action) {
   bot.on?.('blockPlaced', placed)
   try {
     await bot.placeBlock(block, face)
-    return 'Placement observed'
+    // The client's event confirms a change at the touched face. The
+    // resulting surface can have a different identity from the held item.
+    if (!action.placed?.name) throw Error('Placement response unconfirmed')
+    return action.placed.name === name ? 'Placement observed' : 'Surface changed to ' + action.placed.name
   } catch (error) {
     if (error.message.startsWith('Server refused to place')) return 'Placement refused'
     throw error

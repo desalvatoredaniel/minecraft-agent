@@ -3,7 +3,7 @@ import { matches, recordStudy, studyBadge } from './science.mjs'
 import { assess, noteSafety, warning, recoveryOptions, safetyQuestion } from './survival.mjs'
 import { awardSurvival } from './adventure.mjs'
 import { attention } from './perception.mjs'
-import { previousChange, feedback, effectRate, recentEffort, sampleUncertain } from './experience.mjs'
+import { previousChange, placementLabel, feedback, effectRate, recentEffort, sampleUncertain } from './experience.mjs'
 import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
 
 export const newMemory = (seed = undefined) => ({
@@ -251,9 +251,12 @@ function explain(action, decision) {
     : decision.adjusted ? 'I chose the best score after accounting for previous injuries.' : 'My model predicted the most progress for this choice.'
   const evidence = attempts ? effect + ' on ' + effects + ' of ' + attempts + ' earlier tries.' : 'No previous training examples for this experiment.'
   const recall = example ? ' At step ' + example.step + ' my inventory changed by ' + example.changes.join(', ') + '.' : ''
+  const response = decision.response
+  const observed = response ? ' At step ' + response.step + ' I saw ' + response.name.replaceAll('_', ' ') +
+    ' at the spot I touched.' : ''
   const test = decision.priorEdit ? 'What happens if I reverse my change from step ' + decision.priorEdit + '?' : question
   return (decision.encounter ? contactQuestion(decision.contact, kind, decision.inspect) : test) + ' ' +
-    (decision.inspect ? 'I’m turning toward the last direction I noticed.' : why) + ' ' + evidence + recall
+    (decision.inspect ? 'I’m turning toward the last direction I noticed.' : why) + ' ' + evidence + recall + observed
 }
 
 export function choose(memory, view, focus = 'balanced') {
@@ -348,6 +351,7 @@ export function choose(memory, view, focus = 'balanced') {
     prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
   }
   if (best.priorEdit) decision.priorEdit = best.priorEdit
+  if (trial?.response?.step >= model.start && trial.response.step <= memory.steps) decision.response = trial.response
   if (uncertain) {
     decision.uncertain = true
     decision.effort = recentEffort(memory, best)
@@ -435,11 +439,20 @@ export function learn(memory, before, choice, result, after, fatal = null) {
     const h = heading(before.yaw)
     directions[h] = (directions[h] ?? 0) + 1
   }
-  let effect
+  let effect, surface
   if (travel(kind)) effect = distance >= 0.6 || (kind === 'swim' && after.pos[1] > before.pos[1] + 0.4)
   else if (kind === 'turn') effect = after.blocks.some(b => !before.blocks.some(a => a.name === b.name))
   else if (kind === 'craft') effect = gains.some(item => result.startsWith('crafted ') && result.endsWith(' ' + item))
-  else if (kind === 'place') effect = result === 'Placement observed'
+  else if (kind === 'place') {
+    // A response to using an item can transform the surface. Keep that
+    // observation separate from proof that the item itself was placed.
+    if (result === 'Placement observed' || result.startsWith('Surface changed to ')) {
+      surface = placementLabel(choice.action, after)
+      result = !surface ? 'Placement unconfirmed' : surface === choice.action.item ?
+        'Placement observed' : 'Surface changed to ' + surface
+    }
+    effect = result === 'Placement observed'
+  }
   else if (kind === 'mine') effect = result === 'Target changed in view'
   else if (kind === 'use') effect = ['State changed after use', 'An interface opened', 'Opened a 3×3 grid'].includes(result)
   else if (kind === 'attack') effect = ['Creature took a hit', 'Creature fell after contact'].includes(result)
@@ -467,7 +480,9 @@ export function learn(memory, before, choice, result, after, fatal = null) {
     stat.yields = (stat.yields ?? 0) + 1
     stat.goods = [...new Set([...gains, ...nearby])]
   }
-  if (effect) stat.example = {step, result, changes, nearby, grid: choice.action.grid}
+  if (surface && !effect) stat.response = {step, name: surface}
+  if (effect) stat.example = {step, result, changes, nearby, grid: choice.action.grid,
+    ...(surface ? {placed: surface} : {})}
   // Intrinsic feedback comes from the observed transition. Revisiting the
   // same points and repeating a familiar change earns little or no credit.
   const recent = memory.recent.filter(r => r.step >= model.start && !r.interrupted)

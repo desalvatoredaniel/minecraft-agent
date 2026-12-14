@@ -189,7 +189,9 @@ test('no edit is inferred from a refusal, an unseen destination or a mismatched 
   for (const [result, after] of [['Placement refused', carried], ['Placement observed', {...placed, blocks: []}],
     ['Placement observed', {...placed, blocks: [{...block, name: 'other'}]}]]) {
     const m = newMemory(5)
-    learn(m, carried, attempt(place), result, after)
+    const row = learn(m, carried, attempt(place), result, after)
+    assert.equal(row.effect, false)
+    assert.equal(m.trials[row.key].example, undefined)
     assert.equal(previousChange(m, mine), undefined)
   }
   const m = newMemory(5)
@@ -201,6 +203,31 @@ test('no edit is inferred from a refusal, an unseen destination or a mismatched 
   assert.equal(previousChange(m, mine), 1)
   learn(m, placed, attempt({kind: 'turn'}), 'Turned', {...placed, blocks: [{...block, name: 'different'}]})
   assert.equal(previousChange(m, mine), undefined)
+})
+
+test('different material at the intended face survives reload as a response, never a placement', () => {
+  const m = newMemory(72)
+  const changed = {...place, placed: {pos: block.pos, name: 'unexpected_label'}}
+  const row = learn(m, carried, attempt(changed), 'Surface changed to unexpected_label', placed)
+  assert.equal(row.effect, false)
+  assert.equal(row.result, 'Surface changed to unexpected_label')
+  assert.deepEqual(row.changes, ['-1 sample'])
+  assert.equal(previousChange(m, mine), undefined)
+  const saved = JSON.parse(JSON.stringify(m))
+  const trial = saved.trials[row.key]
+  assert.equal(trial.example, undefined)
+  assert.deepEqual(trial.response, {step: 1, name: 'unexpected_label'})
+  const choice = Array.from({length: 200}, () => choose(saved, carried)).find(c => c.key === row.key)
+  assert.deepEqual(choice.decision.response, trial.response)
+  assert.match(choice.reason, /step 1 I saw unexpected label at the spot I touched/)
+  const otherSpot = {...place, placed: {pos: [1, 3, 0], name: 'sample'}}
+  const unverified = learn(saved, carried, attempt(otherSpot), 'Placement observed', placed)
+  assert.equal(unverified.result, 'Placement unconfirmed')
+  assert.equal(unverified.effect, false)
+  assert.equal(trial.example, undefined)
+  put(saved)
+  assert.equal(trial.example.placed, 'sample')
+  assert.equal(previousChange(saved, mine), 3)
 })
 
 test('returning inventory stays familiar even if collection is delayed or the item changed hands another way', () => {

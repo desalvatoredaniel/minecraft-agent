@@ -22,9 +22,20 @@ function history(seed = 27, [a, b, c] = ['a', 'b', 'c']) {
   sample('craft [' + a + ' ·] [· ·]', 5, 'crafted 2 ' + b, ['-1 ' + a, '+2 ' + b], [a, null, null, null])
   sample('craft [' + b + ' ' + b + '] [· ·]', 6, 'crafted 1 ' + c, ['-2 ' + b, '+1 ' + c], [b, b, null, null])
   sample('place ' + c + ' against soil', 7, 'Placement observed', ['-1 ' + c])
+  m.trials['place ' + c + ' against soil'].example.placed = c
   m.goals = previousGoals(m, [{step: 2, day: 1, kind: 'mine', key: 'mine surface', changes: [], nearby: [a], effect: true}])
   return m
 }
+
+test('an unverified older placement or a different surface cannot create a probe goal', () => {
+  for (const label of [undefined, 'other', 'c']) {
+    const m = history()
+    m.trials['place c against soil'].example.placed = label
+    const saved = JSON.parse(JSON.stringify(m))
+    const plan = purpose(saved, scene({c: 1}, 'soil'), 'balanced', false, false)
+    assert.equal(plan?.goal.type === 'probe', label === 'c')
+  }
+})
 function purposeful(m, v) {
   for (let i = 0; i < 60; i++) {
     const choice = choose(m, v)

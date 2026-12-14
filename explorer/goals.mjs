@@ -69,7 +69,9 @@ function graph(memory) {
       }
     } else if (key.startsWith('place ') && example.result === 'Placement observed') {
       const item = key.split(' ')[1]
-      if (valid(item)) placed.set(item, example.step)
+      // Older notes recorded any adjacent change as a placement. Keep
+      // their history but require a matching observation for new plans.
+      if (valid(item) && example.placed === item) placed.set(item, example.step)
     } else if (key.startsWith('use ')) uses.set(key.slice(4), example.step)
   }
   return {products, uses, placed, outputs}

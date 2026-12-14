@@ -297,10 +297,14 @@ test('placement uses only an inventory item and visible face within reach', asyn
   action.target = sense(bot).blocks[0]
   assert.match(await perform(bot, { ...action, item: 'y' }), /inventory/)
   bot.equip = async item => { bot.heldItem = item }
+  const events = new EventEmitter()
+  bot.on = events.on.bind(events)
+  bot.off = events.off.bind(events)
   bot.placeBlock = async (block, face) => {
     assert.equal(bot.heldItem.name, 'x')
     assert.equal(block.name, 'near')
     assert.deepEqual(face.toArray(), [0, 0, 1])
+    events.emit('blockPlaced', null, {position: block.position.plus(face), name: 'x'})
   }
   assert.equal(await perform(bot, action), 'Placement observed')
   bot.placeBlock = async () => { throw Error('Server refused to place x') }
@@ -309,4 +313,27 @@ test('placement uses only an inventory item and visible face within reach', asyn
   bot.placeBlock = async () => { throw Error('offline') }
   await assert.rejects(perform(bot, action), /offline/)
   assert.equal(controls.at(-1), 'clear')
+})
+
+test('a changed surface, stale reply and absent placement reply are distinct', async () => {
+  const {bot, wall} = scene()
+  wall(-3, 'near')
+  const events = new EventEmitter()
+  bot.on = events.on.bind(events)
+  bot.off = events.off.bind(events)
+  bot.equip = async item => { bot.heldItem = item }
+  const action = {kind: 'place', item: 'x', target: sense(bot).blocks[0], placed: undefined}
+  bot.placeBlock = async (block, face) => {
+    events.emit('blockPlaced', null, {position: block.position.plus(face), name: 'other'})
+  }
+  assert.equal(await perform(bot, action), 'Surface changed to other')
+  assert.equal(action.placed.name, 'other')
+  bot.placeBlock = async block => {
+    events.emit('blockPlaced', null, {position: block.position, name: 'x'})
+  }
+  await assert.rejects(perform(bot, action), /Placement response unconfirmed/)
+  assert.equal(action.placed, undefined)
+  bot.placeBlock = async () => {}
+  await assert.rejects(perform(bot, action), /Placement response unconfirmed/)
+  assert.equal(events.listenerCount('blockPlaced'), 0)
 })

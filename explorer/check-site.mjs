@@ -54,6 +54,11 @@ try {
   await page.evaluate(() => document.fonts.ready)
   if (!await page.locator('iframe').count()) {
     await page.waitForFunction(() => document.querySelector('video').currentTime > .5)
+    // A slow initial feed can leave the controls idle before the first click.
+    // Exercise the normal pointer gesture that brings them back.
+    await page.locator('#replay.quiet').waitFor()
+    await page.locator('#replay video').hover()
+    await page.locator('#replay:not(.quiet)').waitFor()
     await page.locator('#audio').click()
     assert.equal(await page.evaluate(() => document.querySelector('video').muted), false)
     await page.locator('#audio').click()
@@ -173,6 +178,21 @@ try {
     await page.locator('#earlier-log').click()
     await page.locator('#events li.craft[data-id^="3137/"] details[open]').waitFor()
     assert.equal(await page.locator('#days').inputValue(), '4')
+  }
+  if (Number(latest) >= 15) {
+    await page.locator('nav a[href="#diary"]').click()
+    await page.locator('#diary-day').selectOption('15')
+    await page.getByRole('heading', {name: 'What I dug back up'}).waitFor()
+    await page.locator('#record > summary').click()
+    const mining = page.locator('#proof li').filter({hasText: 'Mining during free exploration'})
+    await mining.waitFor()
+    assert.match(await mining.innerText(), /47 times in 404 free choices.*Model picks 25.*Random trials 19.*earlier results 3.*placements reversed 2/s)
+    for (const width of [320, 1280]) {
+      await page.setViewportSize({width, height: 890})
+      await mining.scrollIntoViewIfNeeded()
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await page.screenshot({path: path.join(output, (remote ? 'public-' : 'local-') + 'mining-' + width + '.png')})
+    }
   }
   await page.locator('nav a[href="#watch"]').click()
   await page.locator('#player').waitFor()

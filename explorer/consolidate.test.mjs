@@ -119,6 +119,25 @@ test('a torn recording or missing day never licenses compression', async t => {
   }
 })
 
+test('short-term memory separates the suggested check from a different trial and refreshes immediately on its result', async t => {
+  const f = fixture(t)
+  await consolidate(f.root, signal, async (model, options) => model.endsWith('8b') ? [options.find(o => o.origin === 199)] : options)
+  const notes = notebook(f.vault)
+  const memory = openVault(f.vault, undefined, true).load()
+  notes.write(memory)
+  assert.match(f.text('Short-term memory'), /Suggested check.+use y/)
+  assert.doesNotMatch(f.text('Short-term memory'), /My morning test/)
+  memory.calendar.recent[0].followUp = {start: 201, key: 'mine z', origin: 200}
+  notes.write(memory)
+  assert.match(f.text('Short-term memory'), /My morning test.+mine z.+Step 200.+Step 201/)
+  Object.assign(memory.calendar.recent[0].followUp, {finished: 202, verdict: 'Contradicted prediction',
+    findings: '0 of 2 replications matched the earlier observation.'})
+  memory.calendar.today.last = 202
+  notes.write(memory)
+  assert.match(f.text('Short-term memory'), /Contradicted prediction.+0 of 2.+Step 202/)
+  assert.doesNotMatch(f.text('Short-term memory'), /Testing the model/)
+})
+
 test('a concurrent worker yields and a cancelled review can safely retry', async t => {
   const f = fixture(t)
   const stop = new AbortController()

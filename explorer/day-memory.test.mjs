@@ -4,7 +4,7 @@ import { ask, candidates, chooseEvidence, dailyText, longText, measure, patterns
 import { recallPattern } from './notebook.mjs'
 import { beginStudy, researchRequest } from './science.mjs'
 import { newMemory } from './mind.mjs'
-import { awaitingReview, sunrise, reviewText } from './review.mjs'
+import { awaitingReview, sunrise, reviewText, recordDay } from './review.mjs'
 
 const signal = new AbortController().signal
 const row = (day, step, kind = 'mine', effect = true) => ({day, step, tick: 10, kind, key: kind + ' hidden_name',
@@ -54,6 +54,46 @@ test('a first effect that completed a goal survives compression with the observe
   const text = dailyText(summary, {keys: ['craft [b ·] [· ·]']}, new Map(), false)
   assert.match(text, /output c · goal reached.+#Step 3/)
   assert.doesNotMatch(text, /output d/)
+})
+
+test('a brief links the actual retest, excluding off-topic steps, invalid citations and interrupted trials', () => {
+  const study = {family: 'repeat', source: 'Day 1 review', origin: 1, start: 4, expect: true}
+  const conclusion = {start: 4, steps: [4, 6], verdict: 'Contradicted prediction', findings: 'secret prose'}
+  const measureCheck = (changes = {}) => measure(2, [{...row(2, 4), study}, row(2, 5, 'use'),
+    {...row(2, 6), study, conclusion, ...changes}])
+  const check = measureCheck()
+  assert.deepEqual(check.retest, {day: 1, origin: 1, key: 'mine hidden_name', steps: [4, 6], effects: 2, matched: false})
+  const note = dailyText(check, {keys: ['use hidden_name']}, past(), false)
+  assert.match(note, /Step 1\|step 1.+2 of 2 tries.+Step 4.+Step 6.+Neither matched/)
+  assert.doesNotMatch(note, /secret prose/)
+  for (const invalid of [{interrupted: true}, {conclusion: {...conclusion, steps: [4, 4]}},
+    {conclusion: {...conclusion, steps: [5, 6]}}, {conclusion: {...conclusion, verdict: 'Inconclusive'}},
+    {study: {...study, origin: 6}}, {study: {...study, source: 'Local sampler'}}]) {
+    assert.equal(measureCheck(invalid).retest, undefined)
+  }
+})
+
+test('the reviewer chooses from tests within reach at dawn while the evidence sorter still sees other observations', async () => {
+  const m = {...newMemory(7), steps: 5, dayMemory: {}, lab: undefined, calendar: undefined}
+  const rows = [row(2, 4, 'mine'), {...row(2, 5, 'use'), key: 'use absent'}]
+  for (const r of rows) recordDay(m, r)
+  const view = {day: 3, blocks: [{name: 'hidden_name', distance: 1, pos: [0, 2, 1]}], inventory: {},
+    health: 20, wet: false, drops: [], pos: [0, 2, 0]}
+  sunrise(m, view)
+  assert.equal(m.lab, undefined)
+  const answer = await chooseEvidence(measure(2, rows), past(), m.calendar.pending, signal, async (model, options) => {
+    if (model === sorter) {
+      assert.deepEqual(options.map(o => o.key).sort(), ['mine hidden_name', 'use absent'])
+      return [...options].reverse()
+    }
+    assert.deepEqual(options.map(o => o.key), ['mine hidden_name'])
+    return options
+  })
+  assert.equal(answer.origin, 4)
+  Object.assign(m.dayMemory, {day: 2, last: 5, origin: answer.origin, reviewed: answer.reviewed, key: answer.keys[0]})
+  sunrise(m, {...view, blocks: [{name: 'absent', distance: 1, pos: [0, 2, 1]}]})
+  assert.equal(m.calendar.recent.at(-1).followUp.origin, 5)
+  assert.equal(m.calendar.recent.at(-1).followUp.reviewed, undefined)
 })
 
 test('both advisers receive only anonymous counts and can reference offered IDs only', async () => {

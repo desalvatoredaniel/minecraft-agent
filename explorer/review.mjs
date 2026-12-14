@@ -167,6 +167,11 @@ export function sunrise(memory, view, focus = 'balanced') {
   if (book && book.day < view.day) {
     if (view.survived === book.day) book.survived = true
     finish(calendar, memory)
+    // Only offer the reviewer trials whose inputs were present at dawn.
+    // Keep the other candidates for later if the scene changes again.
+    if (memory.dayMemory) {
+      for (const row of calendar.pending) row.available = canTest({...row, family: 'repeat'}, view, memory)
+    }
   }
   const review = calendar.recent.at(-1)
   if (!review || !calendar.pending.length || memory.lab?.active || warning(memory, view) ||

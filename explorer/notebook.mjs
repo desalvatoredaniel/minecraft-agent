@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { atomic, digest } from './journal-archive.mjs'
-import { briefLink, patterns, stepLink, sorter, reviewer } from './day-memory.mjs'
+import { briefLink, patterns, stepLink, sorter, reviewer, readable } from './day-memory.mjs'
 
 const marker = '<!-- Pip memory v1 '
 const index = 'Memory index.json'
@@ -77,8 +77,14 @@ function shortText(memory) {
     const selected = recall.rows.find(r => r.key === recall.key)
     lines.push('', '## From ' + briefLink(recall.day), '',
       'Sorted by ' + (recall.sorted ? sorter : 'local rules') + ' · reviewed by ' + (recall.reviewed ? reviewer : 'local rules') + '.')
-    if (selected) lines.push('', 'Check again when possible — ' + selected.key.replaceAll('_', ' ').replaceAll('[', '(').replaceAll(']', ')') +
+    if (selected) lines.push('', '**Suggested check** · ' + readable(selected.key) +
       '. I saw an effect on ' + selected.effects + ' of ' + selected.attempts + ' earlier tries. ' + stepLink(selected.last) + '.')
+  }
+  const follow = memory.calendar.recent?.at(-1)?.followUp
+  if (follow?.key && follow.start >= book.first && follow.start <= book.last) {
+    lines.push('', '**' + (follow.reviewed ? 'Testing the model’s pick' : 'My morning test') + '** · ' +
+      readable(follow.key) + ' from ' + stepLink(follow.origin) + '. I started at ' + stepLink(follow.start) + '.')
+    if (follow.finished) lines.push('', follow.verdict + ' · ' + follow.findings + ' ' + stepLink(follow.finished) + '.')
   }
   lines.push('', '## Recent actions', '')
   for (const r of memory.recent.filter(r => r.day === book.day).slice(-3).reverse()) {
@@ -106,8 +112,9 @@ export function notebook(root) {
     write(memory) {
       const today = memory.calendar?.today
       if (!today || !positive(today.last)) return
+      const follow = memory.calendar.recent?.at(-1)?.followUp
       const key = [today.day, Math.floor(today.last / 12), today.questions, today.deaths, memory.dayMemory?.day,
-        memory.goals?.active?.start, today.gains.length].join('/')
+        memory.goals?.active?.start, today.gains.length, follow?.start, follow?.finished].join('/')
       if (key === previous) return
       previous = key
       try { saveNote(root, 'Short-term memory', shortText(memory)) }

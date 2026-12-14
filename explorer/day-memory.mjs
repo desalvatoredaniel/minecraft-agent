@@ -9,12 +9,31 @@ const validKey = key => typeof key === 'string' && key.length <= 600 &&
   controls.has(key.split(' ')[0]) && /^[a-z0-9 _·°,.[\]-]+$/.test(key)
 const harm = r => r.result === 'death' || r.damage > 0 || r.beforeDamage > 0 || r.health < 0
 
+// A completed morning study can include off-topic steps. Count only the
+// measurements the study cited, never the text of its question or findings.
+function retest(rows, first, end) {
+  const q = end.study, result = end.conclusion
+  const day = Number(/^Day ([1-9]\d*) review$/.exec(q?.source)?.[1])
+  if (!positive(day) || day >= end.day || q.family !== 'repeat' || q.expect !== true || !positive(q.origin) || q.origin >= first ||
+      !positive(q.start) || q.start < first || result.start !== q.start ||
+      !['Consistent with prediction', 'Contradicted prediction'].includes(result.verdict) ||
+      !Array.isArray(result.steps) || result.steps.length !== 2) return
+  const [a, b] = result.steps
+  if (![a, b].every(positive) || a < q.start || a >= b || b !== end.step) return
+  const start = rows[a - first]
+  if (start?.key !== end.key || !validKey(end.key) || start.interrupted || end.interrupted ||
+      start.study?.start !== q.start || start.study?.origin !== q.origin || start.study?.source !== q.source ||
+      typeof start.effect !== 'boolean' || typeof end.effect !== 'boolean') return
+  return {day, origin: q.origin, key: end.key, steps: [a, b], effects: Number(start.effect) + Number(end.effect),
+    matched: result.verdict === 'Consistent with prediction'}
+}
+
 export function measure(day, rows) {
   if (!positive(day) || !rows.length) throw Error('Empty day')
   const groups = new Map()
   const first = rows[0].step
   const summary = {day, first, last: first - 1, partial: !total(rows[0].tick) || rows[0].tick > 400,
-    total: 0, interrupted: 0, deaths: 0, discoveries: 0, experiments: 0, surprises: 0, gains: []}
+    total: 0, interrupted: 0, deaths: 0, discoveries: 0, experiments: 0, surprises: 0, gains: [], retest: undefined}
   for (const r of rows) {
     if (r.day !== day || !positive(r.step) || r.step !== summary.last + 1) throw Error('Incomplete step sequence')
     summary.last = r.step
@@ -25,6 +44,7 @@ export function measure(day, rows) {
     if (r.conclusion && r.conclusion.verdict !== 'Inconclusive') {
       summary.experiments++
       if (r.conclusion.verdict === 'Contradicted prediction') summary.surprises++
+      if (!summary.retest) summary.retest = retest(rows, first, r)
     }
     if (!validKey(r.key) || !r.key.startsWith(r.kind + ' ') || typeof r.effect !== 'boolean') continue
     // Keep rare measured gains visible even when more common trials
@@ -93,7 +113,7 @@ export function patterns(history, limit = 12) {
 // Include the exact feasible candidates already prepared by the daily
 // review. A selection can only reorder these candidates, never add one.
 export function candidates(summary, history, pending = []) {
-  const offers = new Map(pending.filter(p => positive(p.origin) && p.origin >= summary.first &&
+  const offers = new Map(pending.filter(p => p.available !== false && positive(p.origin) && p.origin >= summary.first &&
     p.origin <= summary.last && validKey(p.key)).map(p => [p.key, p.origin]))
   const rows = summary.groups.map(r => ({...r, prior: history.get(r.key), origin: offers.get(r.key)}))
   const score = r => priority(r) + Number(!!r.prior &&
@@ -159,7 +179,7 @@ export const dayName = day => 'Day ' + String(day).padStart(5, '0')
 export const stepLink = step => '[[Journal ' + String(Math.ceil(step / 100)).padStart(5, '0') +
   '#Step ' + step + '|step ' + step + ']]'
 export const briefLink = day => '[[Briefs/' + dayName(day) + '|Day ' + day + ']]'
-const readable = key => key.replaceAll('_', ' ').replaceAll('[', '(').replaceAll(']', ')')
+export const readable = key => key.replaceAll('_', ' ').replaceAll('[', '(').replaceAll(']', ')')
 const measured = r => r.effects + ' of ' + r.attempts + ' attempts had an effect'
 const examples = r => [r.hit && 'Effect at ' + stepLink(r.hit), r.miss && 'No effect at ' + stepLink(r.miss)].filter(Boolean).join('. ')
 
@@ -169,6 +189,11 @@ export function dailyText(summary, selection, history, retrospective) {
     (retrospective ? 'Reconstructed from recorded play' : 'Reviewed at sunrise') + (summary.partial ? ' · Partial day' : '') + '.',
     '', summary.total + ' attempts · ' + summary.interrupted + ' interrupted · ' + summary.deaths + ' deaths · ' +
     summary.experiments + ' completed experiments · ' + summary.surprises + ' contradicted predictions.', '']
+  const check = summary.retest
+  if (check) lines.push('## What happened when I checked again', '',
+    'I repeated **' + readable(check.key) + '** from ' + stepLink(check.origin) + ' on ' + briefLink(check.day) +
+    '. I saw an effect on ' + check.effects + ' of 2 tries (' + check.steps.map(stepLink).join(' and ') + '). ' +
+    (check.matched ? 'At least one matched the earlier observation.' : 'Neither matched the earlier observation.'), '')
   if (summary.gains.length) {
     lines.push('## First effects with an inventory gain', '')
     for (const g of summary.gains) lines.push('- **' + readable(g.key) + '** · ' + readable(g.gain) +

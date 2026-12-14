@@ -17,6 +17,7 @@ import { newMemory, choose, learn } from './mind.mjs'
 import { recordDay, sunrise } from './review.mjs'
 import { encode, train } from './brain.mjs'
 import { perform, sense } from './body.mjs'
+import { motionKey } from './controls.mjs'
 import { profile } from './mobility.mjs'
 import { attention, trackCreatures } from './perception.mjs'
 
@@ -120,6 +121,62 @@ try {
   await fixture('cleared vertical surfaces', () => [148, 153, 154].every(y => block(y, 0) === 'air'))
   console.log('PASS up, down and level preserve heading and reveal only the first vertical surface')
   await bot.look(0, 0, true)
+  // Exercise independent controls in a fresh test memory. The choice of
+  // surface, timing and material here never enters the running policy.
+  const released = () => {
+    for (const key of /** @type {const} */ (['forward', 'back', 'left', 'right', 'jump', 'sneak', 'sprint'])) {
+      assert.equal(bot.getControlState(key), false, key + ' still pressed')
+    }
+  }
+  const origin = bot.entity.position.clone()
+  let peak = 0
+  const height = () => { peak = Math.max(peak, bot.entity.position.y - origin.y) }
+  bot.on('physicsTick', height)
+  try { await perform(bot, {kind: 'jump', direction: 'still'}) }
+  finally { bot.off('physicsTick', height) }
+  released()
+  assert.ok(peak > 1 && bot.entity.onGround && bot.entity.position.distanceTo(origin) < .01)
+  await perform(bot, {kind: 'walk', direction: 'left'})
+  released()
+  const left = bot.entity.position.clone()
+  assert.ok(left.x < origin.x - .6 && Math.abs(left.z - origin.z) < .05)
+  await perform(bot, {kind: 'walk', direction: 'back'})
+  released()
+  assert.ok(bot.entity.position.z > left.z + .6 && Math.abs(bot.entity.position.x - left.x) < .05)
+  console.log('PASS stationary jump and landing, independent left and backward movement')
+  send('tp ObserverTest 0.5 150 0.5 180 0')
+  send('give ObserverTest dirt 1')
+  await fixture('motion placement stock and pose', () => holding('dirt', 1) &&
+    bot.entity.position.distanceTo(origin) < .01 && bot.entity.onGround)
+  await perform(bot, {kind: 'turn', pitch: -90})
+  const start = sense(bot)
+  const feet = bot.entity.position.floored()
+  const floor = inColumn(start, feet.y - 1)
+  assert.deepEqual(floor?.face, [0, 1, 0])
+  assert.equal(bot.blockAt(feet)?.name, 'air')
+  const motion = {direction: 'still', jump: true, ticks: 5}
+  const action = {kind: 'place', item: 'dirt', target: floor, motion, placed: undefined}
+  const response = await perform(bot, action)
+  released()
+  assert.equal(response, 'Placement observed')
+  assert.deepEqual(action.placed, {name: 'dirt', pos: feet.toArray()})
+  await fixture('server placement and landing', () => bot.blockAt(feet)?.name === 'dirt' &&
+    !holding('dirt', 1) && bot.entity.onGround && bot.entity.position.distanceTo(origin.offset(0, 1, 0)) < .01)
+  const key = motionKey('place dirt against stone', motion)
+  const practice = newMemory(335)
+  const outcome = learn(practice, start, {action, key, decision: {}, inputs: encode('place', []),
+    reason: 'fixture'}, response, sense(bot))
+  assert.equal(outcome.effect, true)
+  assert.ok('rise' in outcome && outcome.rise === 1)
+  assert.ok(outcome.changes.includes('-1 dirt'))
+  assert.equal(practice.trials[key].example.placed, 'dirt')
+  assert.equal(practice.trials['place dirt against stone'], undefined)
+  send('setblock 0 150 0 air')
+  await fixture('cleared motion fixture', () => block(150, 0) === 'air' && bot.entity.onGround &&
+    bot.entity.position.distanceTo(origin) < .01)
+  await bot.look(0, 0, true)
+  assert.deepEqual(sense(bot).inventory, {wheat: 9})
+  console.log('PASS server-confirmed placement during motion, one-block rise and separate trial credit')
   const target = sense(bot).blocks.find(b => b.name === 'crafting_table')
   assert.ok(target, 'visible fixture')
   console.log('Client difficulty', bot.game.difficulty)
@@ -366,9 +423,10 @@ try {
     let choice
     for (let n = 0; n < 500; n++) {
       choice = choose(walker, before)
-      if (choice.action.kind === 'walk') break
+      if (choice.action.kind === 'walk' && (choice.action.direction ?? 'forward') === 'forward') break
     }
     assert.equal(choice.action.kind, 'walk')
+    assert.equal(choice.action.direction ?? 'forward', 'forward')
     const result = await perform(bot, choice.action)
     await bot.waitForTicks(4)
     const after = sense(bot)

@@ -2,6 +2,7 @@
 // sets a control, writes memory, supplies facts, or decides whether a test worked.
 import { recallPattern } from './notebook.mjs'
 import { opportunities } from './layouts.mjs'
+import { basicKey } from './controls.mjs'
 import { context, finishMotion, keyOf, motionOpen, openQuestion, priorTrial, unfinished } from './inquiry.mjs'
 
 const model = 'qwen3:8b'
@@ -18,6 +19,8 @@ const readable = label => label.replaceAll('_', ' ')
 export function matches(goal, action, key, view) {
   if (!goal) return false
   const {kind, target, item, grid} = action
+  if (action.motion && goal.family !== 'repeat') return false
+  if (goal.family === 'compare' && action.direction) return false
   if (goal.family === 'compare') return view.wet === goal.wet && goal.controls.includes(kind)
   if (goal.family === 'combine') return kind === 'craft' && grid?.includes(goal.item) && (!goal.side || grid.length === goal.side ** 2)
   if (goal.family === 'use') return kind === 'use' && target?.name === goal.object
@@ -79,9 +82,9 @@ export function questions(memory, view) {
     if (p == null || !open(row.key) || (!changed && Math.abs(p - Number(row.effect)) < .65) || row.study?.family === 'repeat') continue
     if (history.some(q => q.origin === row.step)) continue
     const key = row.key
-    const available = (['mine', 'use'].includes(row.kind) && surfaces.some(s => key === row.kind + ' ' + s)) ||
+    const available = (['mine', 'use'].includes(row.kind) && surfaces.some(s => basicKey(key) === row.kind + ' ' + s)) ||
       (row.kind === 'pickup' && loose.some(s => key === 'pickup ' + s)) ||
-      (row.kind === 'place' && surfaces.some(s => items.some(i => key === 'place ' + i + ' against ' + s))) ||
+      (row.kind === 'place' && surfaces.some(s => items.some(i => basicKey(key) === 'place ' + i + ' against ' + s))) ||
       (row.kind === 'craft' && (row.grid?.length === 4 || (row.grid?.length === 9 && surfaces.some(s => memory.grids?.[s]?.side === 3))) &&
         row.grid.every(s => !s || view.inventory[s] >= row.grid.filter(x => x === s).length)) ||
       (movement.includes(row.kind) && key.includes(view.wet ? '· wet,' : '· dry,'))

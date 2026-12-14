@@ -158,6 +158,48 @@ test('walk, jump and swim hold bounded controls, released even on a failed tick'
   assert.equal(controls.at(-1), 'clear')
 })
 
+test('relative controls can move in any direction or jump alone, measuring actual vertical motion', async () => {
+  const {bot, controls} = scene()
+  for (const direction of ['back', 'left', 'right', 'forward']) {
+    for (const kind of ['walk', 'jump']) {
+      await perform(bot, {kind, direction})
+      assert.deepEqual(controls.splice(0), [[direction, true], ...(kind === 'jump' ? [['jump', true]] : []),
+        10, 'clear', 6])
+    }
+  }
+  const events = new EventEmitter()
+  bot.on = events.on.bind(events)
+  bot.off = events.off.bind(events)
+  const jump = {kind: 'jump', direction: 'still', peak: undefined}
+  bot.waitForTicks = async ticks => {
+    if (ticks === 10) {
+      for (const y of [1.4, 1.9, 2.23, 1.8, 1]) {
+        bot.entity.position.y = y
+        events.emit('physicsTick')
+      }
+    }
+  }
+  assert.equal(await perform(bot, jump), 'Held movement controls')
+  assert.deepEqual(controls.filter(Array.isArray), [['jump', true]])
+  assert.equal(jump.peak, 1.23)
+  assert.equal(events.listenerCount('physicsTick'), 0)
+  bot.waitForTicks = async () => {}
+  await perform(bot, jump)
+  assert.equal(jump.peak, 0)
+})
+
+test('invalid movement never presses a key or touches inventory', async () => {
+  const {bot, controls} = scene()
+  const motion = {direction: 'back', jump: false, ticks: 5}
+  for (const action of [{kind: 'walk', direction: 'still'}, {kind: 'jump', direction: 'sprint'},
+    {kind: 'swim', direction: 'back'}, {kind: 'place', motion: {...motion, ticks: 3}},
+    {kind: 'use', motion: {...motion, jump: 1}}, {kind: 'use', motion: {...motion, direction: 'still'}},
+    {kind: 'craft', motion}, {kind: 'mine', motion}, {kind: 'jump', motion}, {kind: 'use', motion: null}]) {
+    assert.match(await perform(bot, action), /^skipped:/)
+    assert.deepEqual(controls.splice(0), ['clear'])
+  }
+})
+
 test('pickup approaches visible items and refuses a stale target', async () => {
   const { bot, controls, drop, wall } = scene()
   drop(-6, 'x')
@@ -250,13 +292,13 @@ test('a slow action can finish past seven seconds, and a watchdog cancellation i
 })
 
 function station() {
-  const {bot, wall} = scene()
+  const {bot, wall, controls} = scene()
   wall(-3, 'unknown')
   const target = sense(bot).blocks[0]
   const events = new EventEmitter()
   const menu = {type: 'minecraft:crafting', craftingResultSlot: 0, inventoryStart: 10, inventoryEnd: 46,
     slots: Array(46).fill(null)}
-  return {target, menu, events, bot: Object.assign(bot, {
+  return {target, menu, events, controls, wall, bot: Object.assign(bot, {
     on: events.on.bind(events), off: events.off.bind(events), currentWindow: null,
     activateBlock: async () => {}, closeWindow: async opened => {
       assert.equal(opened, menu)
@@ -264,6 +306,92 @@ function station() {
     }
   })}
 }
+
+test('timed use empties the hand first, clicks once and releases movement before the menu opens', async () => {
+  const {bot, events, target, menu, controls} = station()
+  bot.heldItem = {name: 'x'}
+  bot.inventory.firstEmptyInventorySlot = () => 40
+  bot.unequip = async () => { controls.push('empty'); bot.heldItem = null }
+  bot.lookAt = async (point, force) => {
+    assert.ok(force)
+    assert.deepEqual(point.toArray(), positionOf(target).offset(.5, .5, .5).toArray())
+    controls.push('aim')
+  }
+  bot.activateBlock = async () => {
+    controls.push('click')
+    bot.currentWindow = menu
+    events.emit('windowOpen', menu)
+  }
+  const motion = {direction: 'left', jump: false, ticks: 8}
+  assert.equal(await perform(bot, {kind: 'use', target, motion}), 'Opened a 3×3 grid')
+  assert.deepEqual(controls, ['empty', ['left', true], 8, 'clear', 'aim', 'click', 6, 'clear'])
+  assert.equal(bot.currentWindow, null)
+  assert.deepEqual(events.eventNames(), [])
+  assert.deepEqual(bot._client.eventNames(), [])
+})
+
+test('a timed placement aims at the exposed face on the selected tick and requires server confirmation', async () => {
+  const {bot, cells, controls} = scene()
+  const events = new EventEmitter()
+  bot.on = events.on.bind(events)
+  bot.off = events.off.bind(events)
+  cells.set(new Vec3(0, 0, 0).toString(), 'support')
+  bot.entity.pitch = -Math.PI / 2
+  const target = sense(bot).blocks[0]
+  bot.equip = async item => { controls.push('equip'); bot.heldItem = item }
+  bot.waitForTicks = async ticks => {
+    controls.push(ticks)
+    bot.entity.position.y = ticks === 5 ? 2.2 : 2
+    events.emit('physicsTick')
+  }
+  bot.lookAt = async (point, force) => {
+    assert.ok(force)
+    assert.deepEqual(point.toArray(), [.5, 1, .5])
+    controls.push('aim')
+  }
+  bot.placeBlock = async (block, face) => {
+    controls.push('click')
+    events.emit('blockPlaced', null, {position: block.position.plus(face), name: 'x'})
+  }
+  const placement = {kind: 'place', item: 'x', target, motion: {direction: 'still', jump: true, ticks: 5},
+    placed: undefined, peak: undefined}
+  assert.equal(await perform(bot, placement), 'Placement observed')
+  assert.equal(placement.peak, 1.2)
+  assert.deepEqual(placement.placed, {pos: [0, 1, 0], name: 'x'})
+  assert.deepEqual(controls, ['equip', ['jump', true], 5, 'clear', 'aim', ['sneak', true], 'click', 'clear', 6])
+  bot.placeBlock = async () => {}
+  await assert.rejects(perform(bot, placement), /Placement response unconfirmed/)
+  assert.equal(placement.placed, undefined)
+  assert.deepEqual(events.eventNames(), [])
+})
+
+test('movement aborts on injury, a stale target, a changed hand or a failed tick before any click', async () => {
+  for (const cause of ['injury', 'range', 'occlusion', 'identity', 'hand', 'offline']) {
+    const {bot, events, target, controls, wall} = station()
+    let hurt = false
+    bot.equip = async item => { bot.heldItem = item }
+    bot.placeBlock = bot.activateBlock = async () => { assert.fail('unexpected click') }
+    bot.waitForTicks = async ticks => {
+      if (ticks !== 2) return
+      if (cause === 'range') bot.entity.position.z += 3
+      if (cause === 'occlusion') wall(-1, 'near')
+      if (cause === 'identity') wall(-3, 'different')
+      if (cause === 'hand') bot.heldItem = null
+      if (cause === 'offline') throw Error('lost connection')
+      if (cause === 'injury') {
+        hurt = true
+        events.emit('physicsTick')
+        assert.equal(controls.at(-1), 'clear')
+      }
+    }
+    const motion = {direction: 'right', jump: true, ticks: 2}
+    const promise = perform(bot, {kind: cause === 'occlusion' ? 'use' : 'place', target, item: 'x', motion}, () => hurt)
+    if (cause === 'offline') await assert.rejects(promise, /lost connection/)
+    else assert.match(await promise, /^(skipped:|Target no longer visible)/)
+    assert.equal(controls.at(-1), 'clear')
+    assert.deepEqual(events.eventNames(), [])
+  }
+})
 
 test('a delayed grid waits for its loaded slots after the local ticks have passed and closes before the next action', async () => {
   const {bot, events, target, menu} = station()

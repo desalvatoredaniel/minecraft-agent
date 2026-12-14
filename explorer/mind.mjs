@@ -9,6 +9,7 @@ import { layouts, largeLayouts, layoutKey, tried } from './layouts.mjs'
 import { context, motionOpen, observeRun, observeMotion, openQuestion, unfinished, priorTrial, logTrial, keepEvidence } from './inquiry.mjs'
 import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
 import { spatialInputs, relativeTarget, noteMobility, breakMobility } from './mobility.mjs'
+import { basicKey, bearings, movements, motions, motionKey, movementKey, timingGroups, variants } from './controls.mjs'
 
 export { layouts, largeLayouts }
 
@@ -30,8 +31,18 @@ function fitsStudy(memory, study, action, key, view) {
 
 function *options(view, memory, study = undefined, plan = undefined) {
   const scene = context(view)
-  for (const kind of view.wet ? ['swim', 'walk', 'jump'] : ['walk', 'jump']) {
-    yield {action: {kind}, key: kind + ' · ' + scene}
+  if (view.wet) yield {action: {kind: 'swim'}, key: 'swim · ' + scene}
+  for (const move of movements) {
+    const action = move.direction === 'forward' ? {kind: move.kind} : {...move}
+    yield {action, key: movementKey(move, scene)}
+  }
+  // A recorded combination can be repeated exactly, independent of the
+  // fresh target samples used during ordinary exploration.
+  function *click(action, key) {
+    yield {action, key}
+    if (study?.family !== 'repeat' || !study.key?.startsWith(key + ' · ')) return
+    const motion = motions.find(m => motionKey(key, m) === study.key)
+    if (motion) yield {action: {...action, motion: {...motion}}, key: study.key}
   }
   const turns = [90, -90, 45, -45, 180]
   if (view.contact && view.contact.source !== 'sight') turns.push(135, -135)
@@ -49,10 +60,10 @@ function *options(view, memory, study = undefined, plan = undefined) {
   for (const target of view.blocks) {
     if (target.distance > 4) continue
     yield {action: {kind: 'mine', target}, key: 'mine ' + target.name}
-    yield {action: {kind: 'use', target}, key: 'use ' + target.name}
+    yield* click({kind: 'use', target}, 'use ' + target.name)
     if ((!larger || (target.name === plan?.station && larger.name !== plan.station)) && memory?.grids?.[target.name]?.side === 3) larger = target
     for (const item of Object.keys(view.inventory)) {
-      yield {action: {kind: 'place', item, target}, key: 'place ' + item + ' against ' + target.name}
+      yield* click({kind: 'place', item, target}, 'place ' + item + ' against ' + target.name)
     }
   }
   for (const target of view.drops) {
@@ -106,11 +117,26 @@ function candidates(view, memory, last, study, plan, responding) {
   const goals = new Map()
   for (const option of options(view, memory, study, plan)) {
     // Preserve the existing emergency choices and bearing checks.
-    if (responding && option.action.pitch !== undefined) continue
+    if (responding && (option.action.pitch !== undefined || option.action.direction)) continue
     if (last?.interrupted && option.key === last.key) continue
-    sample(groups, option)
+    if (!option.action.motion) sample(groups, option)
     if (fitsStudy(memory, study, option.action, option.key, view)) sample(experiments, option)
-    if (onCourse(plan, option.action, option.key, memory)) sample(goals, option)
+    if (!option.action.motion && onCourse(plan, option.action, option.key, memory)) sample(goals, option)
+  }
+  // One sampled visible target/item per movement, with all timings
+  // competing on that same input. Never displace a plain hand action.
+  if (!responding) for (const kind of ['use', 'place']) {
+    const pool = groups.get(kind)
+    if (!pool) continue
+    const plain = [...pool.items]
+    for (const timings of timingGroups) {
+      const base = pick(model, plain)
+      for (const m of timings) {
+        const key = motionKey(base.key, m)
+        if (last?.interrupted && last.key === key) continue
+        pool.items.push({action: {...base.action, motion: {...m}}, key})
+      }
+    }
   }
   function sample(groups, option) {
     const {kind} = option.action
@@ -151,7 +177,15 @@ function features(model, view, recent, near, visited, space, {action, key, prior
   if (rate !== .5) labels.push('pastEffects=' + Math.round(rate * 4))
   if (recentlyStopped) labels.push('recentlyStopped')
   if (priorEdit) labels.push('revisit')
-  if (travel(kind) || degrees !== undefined) labels.push('visited=' + visited(degrees || 0))
+  if ((travel(kind) && action.direction !== 'still') || degrees !== undefined) {
+    labels.push('visited=' + visited(degrees ?? bearings[action.direction ?? 'forward']))
+  }
+  if (action.direction) labels.push('direction=' + action.direction)
+  if (action.motion) {
+    const {direction, jump, ticks} = action.motion
+    labels.push('direction=' + direction, 'jump=' + jump, 'ticks=' + ticks, 'timing=' + [direction, jump, ticks])
+  }
+  if (Number.isFinite(last?.peak)) common.push('peak=' + Math.min(4, Math.floor(last.peak * 2)))
   if (degrees) labels.push('rotation=' + degrees)
   if (action.pitch !== undefined) labels.push('look=' + action.pitch)
   if (target) {
@@ -298,7 +332,14 @@ export function choose(memory, view, focus = 'balanced') {
   const uncertain = exploring && near && roll >= baseline && !alert && !encounter && !testing &&
     !study && !follow && focus === 'balanced' && pools === all
   const ranked = pools.flat().sort((a, b) => b.score - a.score)
-  const best = uncertain ? sampleUncertain(pools, random(model), memory) : exploring ? pick(model, pick(model, pools)) : ranked[0]
+  // During exploration adding timing choices must not crowd out the
+  // original unmodified click, even with just one visible target.
+  const draws = exploring ? pools.map(pool => {
+    if (!pool.some(o => o.action.motion) || !pool.some(o => !o.action.motion)) return pool
+    const moving = random(model) < .5
+    return pool.filter(o => !!o.action.motion === moving)
+  }) : pools
+  const best = uncertain ? sampleUncertain(draws, random(model), memory) : exploring ? pick(model, pick(model, draws)) : ranked[0]
   const trial = priorTrial(memory, best.key)
   const example = trial?.example
   const alternatives = []
@@ -405,9 +446,9 @@ export function learn(memory, before, choice, result, after, fatal = null) {
       }
     }
   }
-  if (travel(kind)) {
+  if (travel(kind) && choice.action.direction !== 'still') {
     const directions = memory.places[region(before.pos)].directions
-    const h = heading(before.yaw)
+    const h = heading(before.yaw + bearings[choice.action.direction ?? 'forward'])
     directions[h] = (directions[h] ?? 0) + 1
   }
   let effect, surface
@@ -466,9 +507,11 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   const separation = Math.min(...[before, ...recent].map(row => displacement(row.pos, after.pos)))
   const progress = Math.min(1, Math.max(0, separation - .15) / 1.75)
   const surprise = choice.decision.prediction ? Math.abs(Number(effect) - choice.decision.prediction.effect) : 0
-  const information = unmeasured ? 0 : (.3 + .42 * surprise) / Math.sqrt(since.attempts)
+  const attempts = variants(key).reduce((total, k) => total + (priorTrial(memory, k)?.since?.attempts ?? 0), 0)
+  const information = unmeasured ? 0 : (.3 + .42 * surprise) / Math.sqrt(Math.max(since.attempts, attempts))
   const entry = {
     ...pending, effect, result, changes, first, nearby, newGrid, pos: after.pos, newRegion,
+    ...(Number.isFinite(choice.action.peak) ? {peak: +choice.action.peak.toFixed(2)} : {}),
     ...(unmeasured ? {unmeasured, stopCause: kind === 'mine' ? after.digStop : undefined} : {}),
     ...(after.deferredSounds ? {deferredSounds: after.deferredSounds} : {}),
     distance: +distance.toFixed(2), rise: +(after.pos[1] - before.pos[1]).toFixed(2),
@@ -476,7 +519,7 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   }
   const safety = noteSafety(memory, before, after, entry)
   const {fresh, returnOf, cost} = feedback(memory, before, choice, entry, after, gains, safety != null)
-  const distinct = effect && !returnOf && !recent.some(r => r.key === key && r.effect)
+  const distinct = effect && !returnOf && !recent.some(r => r.effect && basicKey(r.key) === basicKey(key))
   const reward = safety ?? Math.min(1, -.12 + .16 * progress + .24 * Number(newRegion) +
     .52 * Number(!!newLabels.length) + .27 * Number(fresh) + .18 * Number(distinct) + .8 * Number(newGrid) + information - cost)
   entry.reward = +reward.toFixed(3)

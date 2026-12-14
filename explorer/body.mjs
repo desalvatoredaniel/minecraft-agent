@@ -1,6 +1,7 @@
 import { Vec3 } from 'vec3'
 import { gridSize, tryGrid } from './craft.mjs'
 import { visibleCreatures } from './perception.mjs'
+import { validDirection, validMotion } from './controls.mjs'
 
 const rad = Math.PI / 180
 const range = 10
@@ -124,11 +125,45 @@ export function sense(bot) {
   }
 }
 
-async function move(bot, kind, ticks) {
-  bot.setControlState('forward', true)
-  if (kind === 'jump' || kind === 'swim') bot.setControlState('jump', true)
+function press(bot, direction, jump) {
+  if (direction !== 'still') bot.setControlState(direction, true)
+  if (jump) bot.setControlState('jump', true)
+}
+
+async function move(bot, kind, ticks, direction = 'forward') {
+  press(bot, direction, kind === 'jump' || kind === 'swim')
   await bot.waitForTicks(ticks)
   return 'Held movement controls'
+}
+
+// Measure only the rise while the inputs are held. Later changes (including
+// a response to a click) belong to the settled observation. Count ticks in
+// one wait so a burst of physics updates cannot extend the chosen duration.
+async function hold(bot, action, {direction, jump, ticks}, interrupted) {
+  if (interrupted()) return 'skipped: movement interrupted'
+  const start = bot.entity.position.y
+  let stopped = false
+  const sample = () => {
+    if (stopped) return
+    if (jump) {
+      const rise = bot.entity.position.y - start
+      if (Number.isFinite(rise)) action.peak = Math.max(action.peak ?? 0, rounded(rise))
+    }
+    if (interrupted()) {
+      stopped = true
+      bot.clearControlStates()
+    }
+  }
+  bot.on?.('physicsTick', sample)
+  try {
+    press(bot, direction, jump)
+    await bot.waitForTicks(ticks)
+    sample()
+    if (stopped) return 'skipped: movement interrupted'
+  } finally {
+    bot.off?.('physicsTick', sample)
+    bot.clearControlStates()
+  }
 }
 
 async function emptyHand(bot) {
@@ -202,13 +237,43 @@ async function mine(bot, block, face, interrupted) {
   }
 }
 
-async function place(bot, block, face, action) {
+function visibleTarget(bot, target) {
+  const hit = sense(bot).blocks.find(b => b.name === target.name &&
+    b.pos.join() === target.pos.join() && b.face.join() === target.face.join())
+  if (!hit || hit.distance > 4) return
+  const block = bot.blockAt(vector(hit.pos))
+  if (block?.name === target.name) return block
+}
+
+// The hand is already prepared. Count physics ticks from the first
+// movement input, then release it before waiting for any server response.
+// Never substitute another target if the chosen face went out of sight.
+async function timedAim(bot, action, block, interrupted) {
+  const {motion, target, kind} = action
+  const skipped = await hold(bot, action, motion, interrupted)
+  if (skipped) return skipped
+  if (bot.currentWindow || bot.inventory.selectedItem) throw Error('Unexpected open inventory')
+  const current = visibleTarget(bot, target)
+  if (!current || current.stateId !== block.stateId) return 'Target no longer visible or in reach'
+  if (kind === 'place' ? bot.heldItem?.name !== action.item : bot.heldItem) return 'skipped: hand changed'
+  // Match Mineflayer's own aim point without a second, yaw-dependent
+  // delay between the sampled tick and the click.
+  const center = block.position.offset(.5, .5, .5)
+  await bot.lookAt(kind === 'place' ? center.plus(vector(target.face).scaled(.5)) : center, true)
+  if (interrupted()) return 'skipped: movement interrupted'
+}
+
+async function place(bot, block, face, action, interrupted) {
   delete action.placed
   const name = action.item
   const item = bot.inventory.items().find(stack => stack.name === name)
   if (!item) return 'Item no longer in inventory'
   await bot.equip(item, 'hand')
   if (bot.heldItem?.name !== name) return 'Could not hold that item'
+  if (action.motion) {
+    const skipped = await timedAim(bot, action, block, interrupted)
+    if (skipped) return skipped
+  }
   bot.setControlState('sneak', true)
   const placed = (old, next) => {
     if (!next?.position.equals(block.position.plus(face)) || old?.name === next.name) return
@@ -232,11 +297,16 @@ async function place(bot, block, face, action) {
 
 // Empty-hand use is a single right click. Observe a server state change or
 // loaded window. Do not click a slot in an unknown interface or read its title.
-async function use(bot, block, face, grid, interrupted) {
+async function use(bot, block, face, action, interrupted) {
+  const grid = action.kind === 'craft' ? action.grid : null
   if (bot.currentWindow || bot.inventory.selectedItem) throw Error('Unexpected open inventory')
   const skipped = await emptyHand(bot)
   if (skipped) return skipped
   if (interrupted()) return 'Use stopped to recover'
+  if (action.motion) {
+    const stopped = await timedAim(bot, action, block, interrupted)
+    if (stopped) return stopped
+  }
   let opened = bot.currentWindow
   // On this server a right click returns block changes even for an inert
   // surface. A menu can arrive before its slots. Local physics ticks alone
@@ -307,7 +377,11 @@ async function attempt(bot, action, interrupted) {
       await bot.look(bot.entity.yaw + degrees * rad, 0)
       return 'Turned'
     case 'walk': case 'jump': case 'swim':
-      return move(bot, kind, kind === 'swim' ? 16 : 10)
+      if (action.direction === 'still') {
+        const stopped = await hold(bot, action, {direction: 'still', jump: true, ticks: 10}, interrupted)
+        return stopped ?? 'Held movement controls'
+      }
+      return move(bot, kind, kind === 'swim' ? 16 : 10, action.direction)
     case 'pickup': {
       const drop = sense(bot).drops.find(d => d.name === target.name &&
         vector(d.pos).distanceTo(vector(target.pos)) < 1)
@@ -318,15 +392,12 @@ async function attempt(bot, action, interrupted) {
       return move(bot, kind, Math.min(14, Math.ceil(Math.hypot(delta.x, delta.z) * 4)))
     }
     case 'use': case 'craft': case 'mine': case 'place': {
-      const hit = sense(bot).blocks.find(b => b.name === target.name &&
-        b.pos.join() === target.pos.join() && b.face.join() === target.face.join())
-      if (!hit || hit.distance > 4) return 'Target no longer visible or in reach'
-      const block = bot.blockAt(vector(hit.pos))
-      const face = vector(hit.face)
-      if (!block || block.name !== target.name) return 'Target no longer visible or in reach'
+      const block = visibleTarget(bot, target)
+      if (!block) return 'Target no longer visible or in reach'
+      const face = vector(target.face)
       if (kind === 'mine') return mine(bot, block, face, interrupted)
-      if (kind === 'place') return place(bot, block, face, action)
-      return use(bot, block, face, kind === 'craft' ? action.grid : null, interrupted)
+      if (kind === 'place') return place(bot, block, face, action, interrupted)
+      return use(bot, block, face, action, interrupted)
     }
     default: throw new Error('Unknown motor action')
   }
@@ -335,6 +406,11 @@ async function attempt(bot, action, interrupted) {
 export async function perform(bot, action, interrupted = () => false) {
   let result
   try {
+    delete action.peak
+    if (action.direction !== undefined && (!['walk', 'jump'].includes(action.kind) ||
+        !validDirection(action.kind, action.direction))) return 'skipped: invalid direction'
+    if (action.motion !== undefined && (!['use', 'place'].includes(action.kind) ||
+        !validMotion(action.motion))) return 'skipped: invalid movement'
     if (action.kind === 'craft' && !action.target) return await tryGrid(bot, action.grid, null, interrupted)
     if (bot.currentWindow) throw Error('Unexpected open interface')
     result = await attempt(bot, action, interrupted)

@@ -3,10 +3,37 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
 import { creatureMarkers, follow, playerHud, snapshot, startWatch } from './watch.mjs'
-import { choiceLabel, fillAt, respawnNotice, sunriseNotice } from '../watch/hud.js'
+import { choiceLabel, fillAt, respawnNotice, sunriseNotice, motionLabel, peakLabel } from '../watch/hud.js'
 import { newMemory, choose, learn } from './mind.mjs'
 
 const view = {pos: [0, 3, 0], inventory: {x: 1}, health: 20, wet: false, yaw: 90, blocks: [], drops: []}
+
+test('motion captions preserve direction and timing while only the local display names items', () => {
+  assert.equal(motionLabel({kind: 'jump', key: 'jump still · dry, open view'}), 'Jumping in place')
+  assert.equal(motionLabel({kind: 'walk', key: 'walk left · wet, close surface'}), 'Walking left')
+  const place = {kind: 'place', key: 'place dirt against smooth_stone · jump still 5 ticks'}
+  assert.equal(motionLabel(place), 'Jump in place · Place after 5 ticks')
+  assert.equal(motionLabel(place, true), 'Jump in place · Place dirt against smooth stone after 5 ticks')
+  for (const ticks of [2, 5, 8]) for (const way of ['left', 'right', 'back', 'forward']) {
+    const use = {kind: 'use', key: 'use hidden_name · walk ' + way + ' ' + ticks + ' ticks'}
+    assert.equal(motionLabel(use), 'Walk ' + way + ' · Use after ' + ticks + ' ticks')
+    assert.equal(motionLabel(use, true), 'Walk ' + way + ' · Use hidden name after ' + ticks + ' ticks')
+    assert.equal(motionLabel({...use, key: use.key.replace('walk', 'jump')}), 'Jump ' + way + ' · Use after ' + ticks + ' ticks')
+  }
+})
+
+test('motion captions ignore invalid or mismatched keys and report only observed positive peaks', () => {
+  for (const key of ['use x', 'place x against y · jump left 2 ticks', 'use x · walk still 5 ticks',
+    'use x · walk back 3 ticks', 'use x · walk back 8 ticks private', 'use x · jump __proto__ 5 ticks',
+    'use <private> · jump still 2 ticks', undefined, null, [], 1]) {
+    assert.equal(motionLabel({kind: 'use', key}), undefined)
+  }
+  assert.equal(motionLabel({kind: 'walk', key: 'walk still · wet, close surface'}), undefined)
+  assert.equal(motionLabel({kind: 'jump', key: 'walk right · dry, open view'}), undefined)
+  for (const peak of [0, -1, NaN, Infinity, '1', undefined, null]) assert.equal(peakLabel({peak}), undefined)
+  assert.equal(peakLabel({peak: 1}), 'Peak rise 1 block')
+  assert.equal(peakLabel({peak: 1.25}), 'Peak rise 1.25 blocks')
+})
 
 test('free exploration, goal-free model picks and interruptions have distinct viewer labels', () => {
   assert.equal(choiceLabel({exploring: false}), 'Model pick')

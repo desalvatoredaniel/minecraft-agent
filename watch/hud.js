@@ -12,6 +12,33 @@ export function gazeLabel(step) {
   if (step.key === 'turn level') return 'Looking level'
 }
 
+// The broadcast describes the selected controls. A scheduled click alone
+// cannot establish whether Pip was airborne or the interaction succeeded.
+const directionKey = /^(walk|jump) (left|right|back|forward|still) · (?:wet|dry), (?:open view|close surface)$/
+const timedKey = /^(use [a-z][a-z0-9_]{0,63}|place [a-z][a-z0-9_]{0,63} against [a-z][a-z0-9_]{0,63}) · (walk|jump) (left|right|back|forward|still) ([258]) ticks$/
+export function motionLabel(step, showItems = false) {
+  if (typeof step?.key !== 'string') return
+  const move = directionKey.exec(step.key)
+  if (move && move[1] === step.kind) {
+    if (move[2] === 'still') return step.kind === 'jump' ? 'Jumping in place' : undefined
+    return (step.kind === 'walk' ? 'Walking ' : 'Jumping ') + move[2]
+  }
+  if (step.kind !== 'use' && step.kind !== 'place') return
+  const timed = timedKey.exec(step.key)
+  if (!timed || !timed[1].startsWith(step.kind + ' ')) return
+  const [, target, control, direction, ticks] = timed
+  if (direction === 'still' && control !== 'jump') return
+  const movement = (control === 'walk' ? 'Walk ' : 'Jump ') + (direction === 'still' ? 'in place' : direction)
+  const verb = step.kind === 'use' ? 'Use' : 'Place'
+  const item = showItems === true ? target.slice(verb.length).replaceAll('_', ' ') : ''
+  return movement + ' · ' + verb + item + ' after ' + ticks + ' ticks'
+}
+
+export function peakLabel(step) {
+  if (!Number.isFinite(step?.peak) || step.peak <= 0) return
+  return 'Peak rise ' + step.peak + (step.peak === 1 ? ' block' : ' blocks')
+}
+
 // A free step can still be chosen by the trained model. Keep the action
 // selection method separate from whether a goal is currently active.
 export function choiceLabel(d) {

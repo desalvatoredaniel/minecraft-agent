@@ -1,3 +1,5 @@
+import { basicKey } from './controls.mjs'
+
 // This only governs deliberate questions. Every control remains available
 // to the learned policy, including one that can disprove a settled result.
 export const agreement = 6
@@ -187,6 +189,7 @@ export function observeMotion(memory, view, row) {
   const memo = motion[key]
   if (!memo || memo.agree < 2) return
   const [a, b] = view.wet ? ['jump', 'swim'] : ['walk', 'jump']
+  if (basicKey(row.key) !== row.key) return
   if (row.kind !== a && row.kind !== b) return
   const pairs = memo.pairs ??= {[a]: [], [b]: []}
   pairs[row.kind] = [...pairs[row.kind].slice(-1), row.distance]

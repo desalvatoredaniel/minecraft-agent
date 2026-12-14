@@ -1,6 +1,7 @@
 // Vital signs are generic feedback. No block names, recipes, enemies or
 // mappings between a particular hazard and an escape action live here.
 import { attention } from './perception.mjs'
+import { bearings } from './controls.mjs'
 const round = n => +n.toFixed(2)
 const airLevel = n => Number.isFinite(n) ? Math.max(0, Math.min(20, n)) : null
 const lowAir = n => Number.isFinite(n) && n <= 12
@@ -101,9 +102,10 @@ export function assess(memory, view, action, alert) {
   const state = memory.survival
   const record = state?.outcomes[bucket(view, kind)]
   const [x, y, z] = view.pos
-  const yaw = (view.yaw + degrees) * Math.PI / 180
+  const yaw = (view.yaw + (bearings[action.direction] ?? degrees)) * Math.PI / 180
   const steering = kind === 'turn' && action.pitch === undefined
-  const area = moving(kind) || steering ? cell([x - 3 * Math.sin(yaw), y, z - 3 * Math.cos(yaw)]) : cell(view.pos)
+  const area = (moving(kind) && action.direction !== 'still') || steering ?
+    cell([x - 3 * Math.sin(yaw), y, z - 3 * Math.cos(yaw)]) : cell(view.pos)
   const place = state?.areas[area]
   const local = place ? Math.min(1, place.cost / 4) * .5 ** ((memory.steps - place.step) / 350) : 0
   const observed = record ? (record.hurt + 3 * record.deaths) / (record.count + 4) : 0

@@ -180,7 +180,8 @@ export function noteMobility(memory, before, entry, after) {
   const stable = v => v.wet || v.grounded !== false
   if (!stable(before) || !stable(after)) return
   const shift = distance(before.pos, after.pos)
-  const movement = ['walk', 'jump', 'swim'].includes(entry.kind)
+  // An intentional hop in place is not an attempt to travel.
+  const movement = ['walk', 'jump', 'swim'].includes(entry.kind) && !entry.key?.startsWith('jump still · ')
   // A settled displacement used in the measurement can also receive
   // credit, even when a cue drew attention. A sighting or hit alone
   // supplies no movement evidence. Emergency actions are excluded above.

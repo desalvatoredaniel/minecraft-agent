@@ -1,6 +1,7 @@
 import { createScene } from './scene.js'
 import { gameSound } from './audio.js'
-import { liveHud, respawnNotice, contactNotice, choiceLabel, thoughtLine, movementLine, movementChange, gazeLabel } from './hud.js'
+import { liveHud, respawnNotice, contactNotice, choiceLabel, thoughtLine, movementLine, movementChange,
+  gazeLabel, motionLabel, peakLabel } from './hud.js'
 
 const el = id => document.getElementById(id)
 const clean = text => text.replaceAll('_', ' ')
@@ -21,8 +22,8 @@ const hud = liveHud()
 window.addEventListener('hashchange', streamLayout)
 
 function actionName(step) {
-  const gaze = gazeLabel(step)
-  if (gaze) return gaze
+  const control = gazeLabel(step) ?? motionLabel(step, true)
+  if (control) return control
   if (step.kind === 'craft') {
     const inputs = [...new Set(step.grid?.filter(Boolean))]
     return inputs.length ? (step.grid.length === 9 ? '3×3 · ' : '') + 'Craft with ' + clean(inputs.join(' + ')) : 'Craft'
@@ -40,6 +41,8 @@ function outcome(step) {
     info.push(step.distance ? 'Moved ' + step.distance + ' blocks' : 'No horizontal movement')
     if (Math.abs(step.rise) >= .1) info.push((step.rise > 0 ? 'Up ' : 'Down ') + Math.abs(step.rise))
   } else info.push(title(clean(step.result)))
+  const peak = peakLabel(step)
+  if (peak) info.push(peak)
   if (step.changes?.length && step.kind !== 'craft') info.push(clean(step.changes.join(', ')))
   if (step.damage) info.push(step.damage + ' damage')
   else if (step.health < 0) info.push(+step.health.toFixed(2) + ' health')

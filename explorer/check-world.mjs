@@ -108,6 +108,18 @@ try {
   assert.equal(removal.effect, true)
   assert.equal(removal.feedback?.returnOf, placement.step)
   console.log('PASS confirmed reversal using the actual position of the server placement')
+  // The agent receives no mining times. Measure whether an unassisted,
+  // slow action can finish when there is no interruption or danger.
+  await bot.look(0, 0, true)
+  const started = performance.now()
+  const slow = await edit({kind: 'mine', target: support})
+  const elapsed = Math.round(performance.now() - started)
+  console.log('Slow empty-hand trial', slow.result, elapsed, 'ms')
+  assert.equal(slow.effect, true)
+  assert.ok(elapsed > 7000)
+  assert.ok(!sense(bot).blocks.some(b => b.pos.join() === support.pos.join() && b.name === support.name))
+  assert.ok(!slow.changes.some(change => change.endsWith(' ' + support.name)))
+  console.log('PASS measured a slow surface change independently of inventory gain')
   send('setblock 0 150 -1 air')
   send('setblock 0 150 -2 air')
   send('summon zombie 0.5 150 -1.5 {NoAI:1b,Health:1.0f,PersistenceRequired:1b}')

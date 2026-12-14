@@ -128,13 +128,22 @@ async function mine(bot, block, face, interrupted) {
   }
   bot._client.on('block_change', record)
   bot._client.on('acknowledge_player_digging', record)
-  const timer = setTimeout(() => bot.stopDigging(), 7000)
+  // A single ceiling for every surface. Allow slow actions to finish while
+  // leaving room for cleanup before the connection's 16-second deadline.
+  // Injury, low air and nearby movement can still interrupt at any time.
+  let expired = false
+  const timer = setTimeout(() => {
+    expired = true
+    bot.stopDigging()
+  }, 12000)
   try {
     await bot.dig(block, false, face)
     await bot.waitForTicks(6)
     return changed ? 'Target changed in view' : 'Digging attempted'
   } catch (error) {
-    if (/Digging aborted|dig time .*Infinity/.test(error.message)) return 'Digging stopped'
+    if (/Digging aborted|dig time .*Infinity/.test(error.message)) {
+      return expired ? 'Digging stopped at time limit' : 'Digging stopped'
+    }
     throw error
   } finally {
     clearTimeout(timer)

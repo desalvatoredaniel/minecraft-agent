@@ -139,6 +139,25 @@ test('mining empties the hand and only counts a server update at the chosen targ
   assert.deepEqual(bot._client.eventNames(), [])
 })
 
+test('a slow action can finish past seven seconds, and a watchdog cancellation is distinct from an interruption', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']})
+  for (const duration of [8000, 15000]) {
+    const {bot, wall} = scene()
+    wall(-3, 'sample')
+    const target = sense(bot).blocks[0]
+    let stopped = false
+    bot.dig = async block => {
+      t.mock.timers.tick(duration)
+      if (stopped) throw Error('Digging aborted')
+      bot._client.emit('block_change', {location: block.position, type: 0})
+    }
+    bot.stopDigging = () => { stopped = true }
+    assert.equal(await perform(bot, {kind: 'mine', target}),
+      duration === 8000 ? 'Target changed in view' : 'Digging stopped at time limit')
+    assert.deepEqual(bot._client.eventNames(), [])
+  }
+})
+
 test('only a confirmed, in-view, unoccluded attachment remains available to use', async () => {
   const {bot, wall} = scene()
   wall(-4, 'support')

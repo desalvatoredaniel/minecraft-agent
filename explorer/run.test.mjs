@@ -175,8 +175,9 @@ test('research resumes the same question after restart and honors a stop edit wh
   await explore({...options, research, join, limit: 1})
   await explore({...options, vault: openVault(root), research, join, limit: 1})
   assert.equal(plans, 1)
-  assert.match(read('Questions'), /Can I see something new/)
-  assert.match(read('Journal/Journal 00001'), /Can I see something new/)
+  assert.match(read('Questions'), /What changes as I move beyond familiar ground/)
+  assert.match(read('Journal/Journal 00001'), /What changes as I move beyond familiar ground/)
+  assert.doesNotMatch(read('Questions'), /Can I see something new/)
   const before = actions.length
   await explore({...options, vault: openVault(root), join, limit: 20, research: () => control('stop')})
   assert.equal(actions.length - before, 6)
@@ -223,7 +224,7 @@ test('the action model keeps playing while one language request runs and starts 
   assert.equal(requests, 1)
   assert.equal(memory.lab.active.start, 4)
   assert.deepEqual(memory.lab.active.trials.map(t => t.step), [4, 5])
-  assert.match(read('Questions'), /What can I find here/)
+  assert.match(read('Questions'), /What changes as I move beyond familiar ground/)
 })
 
 test('a slow world or an overloaded host can keep testing ideas without the adviser and resume it after recovery', async () => {

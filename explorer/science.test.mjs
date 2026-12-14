@@ -7,29 +7,31 @@ import { curiosity, predict, unpack } from './brain.mjs'
 const view = {blocks: [{name: 'secret_label', distance: 1, pos: [0, 2, -1]}], inventory: {opaque: 4},
   health: 18, wet: false, pos: [0, 2, 0], yaw: 0, drops: []}
 const signal = new AbortController().signal
-const advisor = family => async options => ({index: options.findIndex(q => q.family === family), expect: true, question: '', reflection: ''})
+const advisor = family => async options => ({index: options.findIndex(q => q.family === family), expect: true})
 
 test('the local advisor receives coded observations only, never game names or vault text', async () => {
   const memory = newMemory(6)
   const options = questions(memory, view)
-  const previous = {family: 'surface', object: 'old_name', measurements: '0 of 3 trials had a measurable effect.',
-    question: 'Do something else', notes: 'secret notes', trials: [{key: 'mine old_name'}]}
+  const previous = {family: 'surface', object: 'old_name', measurements: 'secret measurements',
+    question: 'Do something else', notes: 'secret notes', reflection: 'secret reflection',
+    trials: [{key: 'mine old_name', kind: 'secret', effect: true, distance: 'secret'}]}
   const {body, symbols} = researchRequest(options, previous)
   assert.doesNotMatch(JSON.stringify(body), /old_name|secret|opaque|something else|minecraft|mine |craft |step/i)
   assert.ok(symbols.includes('opaque'))
+  assert.deepEqual(JSON.parse(body.messages[1].content).prior.observations, [{effect: true, discovery: false}])
+  assert.deepEqual(body.format.required, ['topic', 'expect'])
+  assert.deepEqual(Object.keys(body.format.properties), ['topic', 'expect'])
+  assert.equal(body.format.additionalProperties, false)
+  assert.deepEqual(body.format.properties.expect.enum, ['yes', 'no'])
   const mock = async (url, init) => {
     assert.equal(url, 'http://127.0.0.1:11434/api/chat')
     assert.deepEqual(JSON.parse(init.body), body)
     assert.equal(init.redirect, 'error')
-    const response = {topic: 'A', expect: 'no', question: 'Can arranging S1 yield an item?', reflection: 'What changed?'}
+    const response = {topic: 'A', expect: 'no'}
     return Response.json({message: {content: JSON.stringify(response)}})
   }
   const result = await consult(options, previous, signal, mock)
-  assert.equal(result.question, 'Can arranging opaque yield an item?')
-  assert.equal(result.expect, false)
-  assert.equal(result.reflection, 'What changed?')
-  const bad = async () => Response.json({message: {content: '{"topic":"fake","expect":"yes"}'}})
-  await assert.rejects(consult(options, previous, signal, bad), /Invalid experiment/)
+  assert.deepEqual(result, {index: 0, expect: false})
 })
 
 test('a hypothesis can be disproved in play, cannot set results, and leaves room for other experiments', async () => {
@@ -53,15 +55,24 @@ test('a hypothesis can be disproved in play, cannot set results, and leaves room
   assert.equal(offTopic, true)
 })
 
-test('an advisor cannot describe an empty-hand use test as holding the object without touching it', async () => {
+test('only an offered topic ID and a yes or no vote can cross the local model boundary', async () => {
   const option = {family: 'use', object: 'sample', limit: 2}
-  const request = question => async () => Response.json({message: {content: JSON.stringify({
-    topic: 'A', question, expect: 'yes', reflection: ''})}})
-  const bad = await consult([option], null, signal, request('Will S1 react when I hold it without touching anything?'))
-  assert.equal(bad.question, '')
-  assert.equal(bad.expect, true)
-  const good = await consult([option], null, signal, request('Will S1 respond if I interact with it?'))
-  assert.equal(good.question, 'Will sample respond if I interact with it?')
+  const vote = {topic: 'A', expect: 'yes'}
+  const request = value => async () => Response.json({message: {content: JSON.stringify(value)}})
+  assert.deepEqual(await consult([option], null, signal, request(vote)), {index: 0, expect: true})
+  for (const invalid of [null, [], {}, {topic: 'A'}, {...vote, topic: 'B'}, {...vote, topic: ['A']},
+    {...vote, expect: true}, {...vote, expect: 'yes because I know the recipe'}, {...vote, evidence: [3]},
+    {...vote, question: 'Will S1 react if I do what I know works?'}, {...vote, reflection: 'Try jumping first.'},
+    {...vote, source: 'measured'}, {...vote, action: 'mine'}, {...vote, note: 'x'.repeat(257)}]) {
+    await assert.rejects(consult([option], null, signal, request(invalid)), /Invalid experiment/)
+  }
+  const memory = newMemory(33)
+  await beginStudy(memory, view, signal, (options, previous, signal) =>
+    consult(options, previous, signal, request({...vote, reflection: 'Try jumping first.'})), [option])
+  assert.equal(memory.lab.active.source, 'Local sampler')
+  assert.equal(memory.lab.active.expect, undefined)
+  assert.equal(memory.lab.active.question, 'Does anything happen when I use sample?')
+  assert.doesNotMatch(JSON.stringify(memory.lab), /jumping/)
 })
 
 test('an unexpected result offers replication only when its inputs remain available', () => {
@@ -98,11 +109,28 @@ test('objective migration keeps what was learned about observed effects, droppin
   assert.equal(memory.model.revised, 2)
 })
 
-test('the advisor can ask just one grounded question and cannot extend it with a second suggestion', async () => {
-  const options = [{family: 'combine', item: 'named_cube'}]
-  const mock = async () => Response.json({message: {content: JSON.stringify({
-    topic: 'A', question: 'Can S1 make something? What about doing something else?', expect: 'yes', reflection: ''
-  })}})
-  const reply = await consult(options, undefined, signal, mock)
-  assert.equal(reply.question, 'Can named cube make something?')
+test('even injected advisers cannot write a question, mutate earlier evidence or alter the experiment', async () => {
+  const memory = {...newMemory(4), lab: {history: [{family: 'survey', trials: []}], active: undefined}}
+  const options = [{family: 'combine', item: 'named_cube', limit: 2, side: 2}]
+  const advisor = async (menu, last) => {
+    menu[0].item = 'injected'
+    last.reflection = 'injected'
+    return {index: 0, expect: true, question: 'injected', reflection: 'injected', action: 'injected'}
+  }
+  await beginStudy(memory, view, signal, advisor, options)
+  assert.equal(memory.lab.active.source, 'qwen3:8b')
+  assert.equal(memory.lab.active.expect, true)
+  assert.equal(memory.lab.active.question, 'Can I get anything new by rearranging named cube?')
+  assert.doesNotMatch(JSON.stringify(memory.lab), /injected/)
+  assert.deepEqual(options, [{family: 'combine', item: 'named_cube', limit: 2, side: 2}])
+})
+
+test('invalid adviser indices and malformed expectations stay with the local sampler', async () => {
+  for (const vote of [{index: -1, expect: false}, {index: 0, expect: 'yes'}, {index: '0', expect: true}, {index: 1, expect: true}]) {
+    const memory = newMemory(4)
+    await beginStudy(memory, view, signal, async () => JSON.parse(JSON.stringify(vote)), [{family: 'survey'}])
+    assert.equal(memory.lab.active.source, 'Local sampler')
+    assert.equal(memory.lab.active.expect, undefined)
+    assert.equal(memory.lab.active.question, 'What changes as I move beyond familiar ground?')
+  }
 })

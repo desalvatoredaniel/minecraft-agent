@@ -1,7 +1,7 @@
 import { createScene } from './scene.js'
 import { gameSound } from './audio.js'
 import { liveHud, respawnNotice, contactNotice, choiceLabel, thoughtLine, movementLine, movementChange,
-  gazeLabel, motionLabel, peakLabel } from './hud.js'
+  gazeLabel, motionLabel, peakLabel, forecastLine } from './hud.js'
 
 const el = id => document.getElementById(id)
 const clean = text => text.replaceAll('_', ' ')
@@ -78,7 +78,11 @@ el('inspect').onclick = () => {
     d.exploring ? 'Pip tried a random action' + group + ' to gather evidence.' :
       'Pip chose the highest score' + group + (d.testing ? ' among the matching tests.' : '.')) +
     (d.adjusted && !d.safety ? ' Scores account for past injuries.' : '') +
-    (d.near && !d.safety ? ' It stayed near one spot for six steps, so it is sampling more often.' : '')
+    (d.near && !d.safety ? ' It stayed near one spot for six steps, so it is sampling more often.' : '') +
+    (d.reserved ? ' Pip kept this choice open for free exploration.' : '') +
+    (d.forecast?.measured ? ' ' + forecastLine(d.forecast) : '') +
+    (d.forecast?.skill ? ' This pair of actions led to ' + d.forecast.skill.outcome + ' on ' +
+      d.forecast.skill.successes + ' of ' + d.forecast.skill.attempts + ' earlier tries.' : '')
   const rows = d.prediction ? [{...step, value: d.score ?? d.prediction.value}, ...d.alternatives] : []
   el('estimates').replaceChildren(...rows.map((item, i) => {
     const row = document.createElement('div'), score = document.createElement('b')

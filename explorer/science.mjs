@@ -107,11 +107,11 @@ function describe(q, label) {
     case 'attach': return ['Try attaching ' + item + ' to ' + object, 'An attachment is visible at least once', 'Will ' + item + ' stay on ' + object + '?']
     case 'collect': return ['Approach loose ' + object, 'I gain the matching item', 'Can I collect ' + object + ' by getting closer?']
     case 'compare': {
-      const [a, b] = q.controls
+      const [a, b] = q.wet ? ['jump', 'swim'] : ['walk', 'jump']
       return ['Compare ' + a + ' with ' + b + (q.wet ? ' when wet' : ' when dry'),
         'I go farther on average with ' + b + ' than ' + a, 'Which carries me farther here, ' + a + ' or ' + b + '?']
     }
-    case 'repeat': return ['Repeat an unexpected trial. Expected effect ' + q.estimate + '%, observed effect ' + (q.prior ? 'yes' : 'no'),
+    case 'repeat': return ['Repeat an unexpected trial. Expected effect ' + (Number.isFinite(q.estimate) ? q.estimate : '?') + '%, observed effect ' + (q.prior ? 'yes' : 'no'),
       'I observe the same result again', 'Can I reproduce the surprise from step ' + q.origin + '?']
     default: return ['Explore unfamiliar ground', 'I reach a new area or see a new object', 'What changes as I move beyond familiar ground?']
   }
@@ -128,65 +128,52 @@ export function researchRequest(options, previous) {
     return {id: String.fromCharCode(65 + i), test, prediction}
   })
   for (const [i, {pattern}] of options.entries()) {
-    if (pattern) menu[i].acrossDays = {days: pattern.days, trials: pattern.attempts, effects: pattern.effects}
+    if (pattern && [pattern.days, pattern.attempts, pattern.effects].every(n => Number.isSafeInteger(n) && n >= 0) &&
+        pattern.effects <= pattern.attempts) {
+      menu[i].acrossDays = {days: pattern.days, trials: pattern.attempts, effects: pattern.effects}
+    }
   }
-  const prior = previous ? {test: describe(previous, symbol)[0], observations: previous.measurements} : null
+  // A study can predate the stricter adviser. Rebuild the evidence from
+  // observations without forwarding its wording or any earlier reflection.
+  const observations = previous?.trials?.slice(-8).map(t => ({
+    control: movement.includes(t.kind) ? t.kind : undefined, effect: t.effect === true,
+    distance: Number.isFinite(t.distance) ? t.distance : undefined, discovery: !!(t.newRegion || t.first)
+  }))
+  const prior = previous ? {test: describe(previous, symbol)[0], observations} : null
   const format = {type: 'object', additionalProperties: false, properties: {
     topic: {type: 'string', enum: menu.map(x => x.id)},
-    question: {type: 'string'}, expect: {type: 'string', enum: ['yes', 'no']},
-    reflection: {type: 'string'}
-  }, required: ['topic', 'question', 'expect', 'reflection']}
+    expect: {type: 'string', enum: ['yes', 'no']}
+  }, required: ['topic', 'expect']}
   const system = [
-    'You are Pip, a curious field scientist with no background knowledge of this environment.',
-    'Pick ONE offered test to learn something. Give priority to an unexpected result worth repeating or something different from the last study.',
-    'Write a casual first-person question in English about that exact test. Use the supplied S codes for objects. End with a question mark.',
-    'Set expect to yes if you predict the stated outcome, otherwise no. This is a guess.',
-    'Across-days counts summarize earlier trials and may overlap other evidence. Never add the counts.',
-    'For reflection ask a short follow-up question about the prior observations, or give an empty string if there are none. No statements.',
-    'Use fewer than 16 words per sentence. No extra facts, invented effects, invented names, quantities or explanations.',
-    'An interaction means touching the object directly while holding nothing. A repeated test compares the same measured effect.',
-    'Reply with the JSON fields topic, question, expect, reflection.'
+    'Choose one offered experiment using only these anonymous observations. The object IDs have no other meaning.',
+    'Prioritize a surprising observation worth repeating or a different test from the previous study.',
+    'Use observed past action effects to make your guess. Counts pool individual attempts, not whole studies. Layouts are row-major with null gaps. Missing evidence is unknown. Recheck mixed results or explore gaps.',
+    'Across-days counts may overlap other observations. Never add the counts.',
+    'Return only the chosen ID in topic and a prediction in expect. Use yes if you predict the stated outcome, otherwise no.'
   ].join(' ')
   return {symbols, body: {
     model, stream: false, think: false, keep_alive: '5m', format,
     messages: [{role: 'system', content: system}, {role: 'user', content: JSON.stringify({prior, menu})}],
-    options: {num_predict: 150, num_ctx: 2048, temperature: .45}
+    options: {num_predict: 48, num_ctx: 2048, temperature: .45}
   }}
 }
 
 export async function consult(options, previous, signal, request = fetch) {
-  const {body, symbols} = researchRequest(options, previous)
+  const {body} = researchRequest(options, previous)
   const response = await request(endpoint, {
     method: 'POST', redirect: 'error', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
   })
   if (!response.ok) throw Error('Local model unavailable')
-  const reply = JSON.parse((await response.json()).message.content)
+  const content = (await response.json())?.message?.content
+  if (typeof content !== 'string' || content.length > 256) throw Error('Invalid experiment')
+  const reply = JSON.parse(content)
+  if (!reply || typeof reply !== 'object' || Array.isArray(reply) || Object.keys(reply).length !== 2 ||
+      !Object.hasOwn(reply, 'topic') || !Object.hasOwn(reply, 'expect') ||
+      !['yes', 'no'].includes(reply.expect)) throw Error('Invalid experiment')
   const index = body.format.properties.topic.enum.indexOf(reply.topic)
-  if (!options[index] || !['yes', 'no'].includes(reply.expect)) throw Error('Invalid experiment')
-  const clean = s => {
-    if (typeof s !== 'string' || s.length > 154 || /[^a-zA-Z0-9 .,?!%’'()-]/.test(s)) return ''
-    return s.trim().replace(/\bS(\d+)\b/gi, (_, n) => {
-      const label = symbols[Number(n) - 1]
-      if (!label) throw Error('Unobserved symbol')
-      return readable(label)
-    })
-  }
-  const firstQuestion = s => typeof s === 'string' && s.includes('?') ? s.slice(0, s.indexOf('?') + 1) : ''
-  const prompt = firstQuestion(reply.question)
-  const references = [...prompt.matchAll(/\bS(\d+)\b/gi)].map(m => symbols[Number(m[1]) - 1])
-  const required = [options[index].object, options[index].item].filter(Boolean)
-  const question = clean(prompt)
-  const grounded = required.every(s => references.includes(s)) && references.every(s => required.includes(s))
-  // If the wording changes the experiment, retain the selected hypothesis
-  // and use the precise description of the action the body can perform.
-  const family = options[index].family
-  const fits = family === 'use' ? /\b(use|using|touch|touching|interact|interacting)\b/i.test(prompt) &&
-    !/\b(hold|holding|carry|carrying|without touching|without using|avoid|avoiding)\b/i.test(prompt) :
-    family === 'combine' ? /arrang|layout|combin|pattern|grid|make|produc|yield/i.test(prompt) &&
-      !/attract|circle|heat|liquid|temperature/i.test(prompt) : family !== 'repeat'
-  return {index, question: grounded && fits && question.endsWith('?') ? question : '', expect: reply.expect === 'yes',
-    reflection: previous ? clean(firstQuestion(reply.reflection)) : ''}
+  if (index < 0) throw Error('Invalid experiment')
+  return {index, expect: reply.expect === 'yes'}
 }
 
 export async function beginStudy(memory, view, signal, advisor = consult, menu = undefined) {
@@ -207,16 +194,19 @@ export async function beginStudy(memory, view, signal, advisor = consult, menu =
   }
   const last = lab.history.at(-1)
   let plan
-  try { plan = await advisor(options, last, signal) }
-  catch { if (signal.aborted) return }
+  try {
+    const vote = await advisor(structuredClone(options), structuredClone(last), signal)
+    if (Number.isSafeInteger(vote?.index) && vote.index >= 0 && vote.index < options.length &&
+        typeof vote.expect === 'boolean') plan = {index: vote.index, expect: vote.expect}
+  } catch { /* No valid vote. Keep the local sampler available. */ }
+  if (signal.aborted) return
   const index = plan?.index ?? Math.floor(Math.random() * options.length)
   const chosen = options[index]
   const [description, prediction, question] = describe(chosen, readable)
   const test = chosen.family === 'repeat' ? 'Repeat step ' + chosen.origin + ' · ' + readable(chosen.key) +
     ' · I predicted a ' + chosen.estimate + '% chance of an effect and saw ' + (chosen.prior ? 'one' : 'none') + '.' : description
-  if (last && plan?.reflection) last.reflection = plan.reflection
   const display = chosen.family === 'repeat' ? 'Can I repeat what I saw at step ' + chosen.origin +
-    ' when I tried to ' + readable(chosen.key.split(' · ')[0].split(' [')[0]) + '?' : plan?.question || question
+    ' when I tried to ' + readable(chosen.key.split(' · ')[0].split(' [')[0]) + '?' : question
   lab.active = {...chosen, test, prediction, question: display, expect: plan?.expect,
     start: memory.steps + 1, source: plan ? model : 'Local sampler', trials: [], offTopic: 0}
 }

@@ -3,8 +3,10 @@ import path from 'node:path'
 import { newMemory } from './mind.mjs'
 import { unpack } from './brain.mjs'
 import { recordDay, reviewFile, reviewText } from './review.mjs'
-import { contactNotice, movementLine, movementChange } from '../watch/hud.js'
-import { notebook } from './notebook.mjs'
+import { contactNotice, movementLine, movementChange, forecastLine } from '../watch/hud.js'
+import { notebook, saveNote } from './notebook.mjs'
+import { workingPages } from './working-mind.mjs'
+import { learnedSkills } from './foresight.mjs'
 import { agreement, applyRuns, settled } from './inquiry.mjs'
 
 const instructions = `---
@@ -227,7 +229,11 @@ function projects(memory) {
     if (goal.tested?.length) rows.push('Distinct layouts tested · ' + goal.tested.length + '.', '')
     rows.push(goal.directed + ' decisions for the goal · ' + goal.free + ' free choices · ' +
       goal.decisions + ' decisions tracked.', '')
-  } else rows.push('I am gathering evidence for my next goal.', '')
+  } else if (memory.purpose?.active) {
+    const project = memory.purpose.active
+    rows.push('## ' + project.question, '', project.why, '', 'Progress · ' + project.progress + ' of ' + project.target +
+      ' · [[Mind/Ambitions|Current ambitions]] · [[Mind/Open questions|Comparisons]]', '')
+  } else rows.push('I am gathering evidence for my next goal. See [[Mind]].', '')
   rows.push('## Previous goals', '', state.finished + ' answered or reached · ' + state.attempted + ' concluded.', '')
   for (const old of [...state.history].reverse()) rows.push('### ' + old.question, '',
     old.outcome, '', link(old.start) + ' to ' + link(old.end) + ' · ' + old.directed + ' directed choices · ' +
@@ -240,7 +246,21 @@ export function openVault(root, recall = undefined, daily = false) {
   const journal = path.join(root, 'Journal')
   fs.mkdirSync(journal, {recursive: true})
   fs.mkdirSync(path.join(root, 'Reviews'), {recursive: true})
-  let previousReview
+  let previousReview, lastMind
+  function writeMind(memory) {
+    const state = memory.purpose
+    if (!state) return
+    const signature = [Math.floor(memory.steps / 12), state.active?.start, state.active?.progress, state.hypothesis?.start,
+      state.hypothesis?.trials.length, state.today?.day, memory.goals?.active?.start].join('/')
+    if (lastMind === signature) return
+    try {
+      const dir = path.join(root, 'Mind')
+      if (fs.existsSync(dir) && !fs.lstatSync(dir).isDirectory()) return
+      const pages = workingPages(memory, learnedSkills(memory))
+      for (const [name, text] of Object.entries(pages)) saveNote(root, name.slice(0, -3), text)
+      lastMind = signature
+    } catch { console.warn('Mind notes unavailable. The action checkpoint is intact.') }
+  }
   const file = name => path.join(root, name + '.md')
   function publish(name, text) {
     const tmp = file(name) + '.' + process.pid + '.tmp'
@@ -315,7 +335,7 @@ export function openVault(root, recall = undefined, daily = false) {
     return memory
   }
   function show(memory, status, view = null, choice = null) {
-    const lines = ['# Thinking', '', '[[Intention]] · [[Goals]] · [[Questions]] · [[Learning]] · [[Daily review]] · [[Survival]] · [[Discoveries]] · [[Publishing queue]] · [[Memory]]', '',
+    const lines = ['# Thinking', '', '[[Intention]] · [[Mind]] · [[Goals]] · [[Questions]] · [[Learning]] · [[Daily review]] · [[Survival]] · [[Discoveries]] · [[Publishing queue]] · [[Memory]]', '',
       '**' + status + '** · ' + time() + ' · ' + memory.steps + ' recorded attempts', '']
     if (notes) {
       lines.push('[[Short-term memory]] · [[Long-term memory]]', '')
@@ -331,6 +351,17 @@ export function openVault(root, recall = undefined, daily = false) {
         goal.note + (goal.evidence ? ' · evidence at ' + link(goal.evidence) : '') + '. See [[Goals]].', '')
     }
     if (choice?.study) lines.push('## My question', '', ...investigation(choice.study))
+    const h = memory.purpose?.hypothesis
+    if (h) lines.push('**Open comparison** · ' + h.question + ' ' + h.trials.length +
+      ' new measurements. See [[Mind/Open questions]].', '')
+    const forecast = choice?.decision?.forecast
+    if (forecast?.measured) {
+      lines.push('**Before acting** · ' + forecastLine(forecast) + ' Most recent evidence at ' +
+        link(forecast.evidence.at(-1)) + '.', '')
+      const skill = forecast.skill
+      if (skill) lines.push('**Remembered sequence** · ' + skill.successes + ' of ' + skill.attempts +
+        ' attempts led to ' + skill.outcome + '. See [[Mind/Skills]].', '')
+    }
     if (choice?.decision?.researching) lines.push('I am exploring freely while the next question takes shape.', '')
     const notice = contactNotice(view?.contact)
     if (notice) lines.push('**Awareness** ' + notice, '')
@@ -374,6 +405,7 @@ export function openVault(root, recall = undefined, daily = false) {
     previous = n
     syncPage(checkpoint)
     notes?.write(memory)
+    writeMind(memory)
     publish('Discoveries', discoveries(memory))
     publish('Learning', learning(memory))
     if (memory.lab) publish('Questions', questions(memory))

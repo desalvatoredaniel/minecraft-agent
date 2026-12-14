@@ -3,10 +3,18 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
 import { creatureMarkers, follow, playerHud, snapshot, startWatch } from './watch.mjs'
-import { choiceLabel, fillAt, respawnNotice, sunriseNotice, motionLabel, peakLabel } from '../watch/hud.js'
+import { choiceLabel, fillAt, respawnNotice, sunriseNotice, motionLabel, peakLabel, forecastLine } from '../watch/hud.js'
 import { newMemory, choose, learn } from './mind.mjs'
 
 const view = {pos: [0, 3, 0], inventory: {x: 1}, health: 20, wet: false, yaw: 90, blocks: [], drops: []}
+
+test('pre-action estimates report only measured attempts and distinguish a single observation', () => {
+  const one = {n: 3, measured: 1, movement: 2 / 3, discovery: 1 / 3}
+  assert.match(forecastLine(one), /only one similar attempt,.*67%.*33%/)
+  assert.match(forecastLine({...one, measured: 2}), /2 similar attempts,/)
+  assert.equal(forecastLine({...one, measured: 0}), '')
+  assert.equal(forecastLine({...one, movement: NaN}), '')
+})
 
 test('motion captions preserve direction and timing while only the local display names items', () => {
   assert.equal(motionLabel({kind: 'jump', key: 'jump still · dry, open view'}), 'Jumping in place')

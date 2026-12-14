@@ -4,6 +4,13 @@ const width = 900, height = 166
 
 const positive = n => Number.isSafeInteger(n) && n > 0
 
+export function forecastLine(f) {
+  if (!positive(f?.measured) || ![f.movement, f.discovery].every(p => Number.isFinite(p) && p >= 0 && p <= 1)) return ''
+  const sample = f.measured === 1 ? 'only one similar attempt' : f.measured + ' similar attempts'
+  return 'Based on ' + sample + ', the estimated chance of movement was ' + Math.round(100 * f.movement) +
+    '% and the chance of discovery was ' + Math.round(100 * f.discovery) + '%.'
+}
+
 // Only these exact actions have a public direction. Never echo a journal key.
 export function gazeLabel(step) {
   if (step.kind !== 'turn') return

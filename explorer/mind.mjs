@@ -10,6 +10,8 @@ import { context, motionOpen, observeRun, observeMotion, openQuestion, unfinishe
 import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
 import { spatialInputs, relativeTarget, noteMobility, breakMobility } from './mobility.mjs'
 import { basicKey, bearings, movements, motions, motionKey, movementKey, timingGroups, variants } from './controls.mjs'
+import { forecast, observeWorld } from './foresight.mjs'
+import { ambition, forecastValue, intentionInputs, recordPurpose, relevance } from './purpose.mjs'
 
 export { layouts, largeLayouts }
 
@@ -150,7 +152,7 @@ function candidates(view, memory, last, study, plan, responding) {
   return {all: pools(groups), tests: pools(experiments), aimed: pools(goals)}
 }
 
-function features(model, view, recent, near, visited, space, {action, key, priorEdit, rate, recentlyStopped}) {
+function features(model, view, recent, near, visited, space, {action, key, priorEdit, rate, recentlyStopped, outlook, fit}, intent) {
   const {kind, target, grid, item, degrees} = action
   const last = recent.at(-1)
   const symbol = name => model.seen.indexOf(name)
@@ -173,6 +175,15 @@ function features(model, view, recent, near, visited, space, {action, key, prior
   if (last?.damage || view.damage) common.push('hurt')
   if (last?.result === 'death') common.push('respawn')
   const labels = [kind + '/scene=' + context(view) + '/' + near]
+  common.push(...intent)
+  if (fit) labels.push('evidence=' + fit)
+  if (outlook) {
+    labels.push('support=' + Math.min(3, Math.floor(outlook.n / 3)))
+    for (const k of ['effect', 'movement', 'discovery', 'harm', 'gain']) {
+      if (outlook[k] !== .5) labels.push('estimate/' + k + '=' + Math.round(outlook[k] * 4))
+    }
+    if (outlook.skill) labels.push('sequence=' + outlook.skill.outcome + '/' + outlook.skill.phase)
+  }
   // The empirical effect rate is an input, never a forced value or veto.
   if (rate !== .5) labels.push('pastEffects=' + Math.round(rate * 4))
   if (recentlyStopped) labels.push('recentlyStopped')
@@ -281,7 +292,11 @@ export function choose(memory, view, focus = 'balanced') {
     offset: creature.offset ?? 0, movement: 'steady', count: view.creatures.length, distance: creature.distance}}
   const encounter = attention(view.contact, !!alert)
   let study = !alert && !encounter && focus === 'balanced' ? memory.lab?.active : undefined
-  const plan = purpose(memory, view, focus, alert, encounter)
+  // A continuing project owns its next decision even after a restart.
+  // A search can begin with a gap in observations and no known route.
+  const legacy = memory.purpose?.active ? undefined : purpose(memory, view, focus, alert, encounter)
+  const project = ambition(memory, view, focus, alert || encounter, legacy)
+  const plan = legacy ?? project
   const {all, tests, aimed} = candidates(view, memory, recent.at(-1), study, plan, alert || encounter)
   const focused = all.filter(pool => group(pool[0].action.kind) === focus)
   let pools = focused.length && random(model) < .8 ? focused : all
@@ -291,8 +306,10 @@ export function choose(memory, view, focus = 'balanced') {
   let testing = false
   // Reserve an unrestricted exploration draw on every step. Questions direct
   // a short experiment, never an entire route or a fixed progression.
-  const draw = plan && !alert && !encounter ? random(model) : undefined
-  const free = draw >= .75
+  const eligible = focus === 'balanced' && !alert && !encounter && memory.purpose?.evidence.length >= 12
+  const draw = (plan || eligible) && !alert && !encounter ? random(model) : undefined
+  const free = draw >= .75 || (eligible && memory.purpose.sinceFree >= 3)
+  if (eligible && free) study = undefined
   const reviewing = study?.source?.startsWith('Day ') && tests.length
   const follow = plan && !free && !reviewing && (plan.kind === 'endure' ||
     aimed.length && (draw < .55 || !tests.length))
@@ -310,18 +327,27 @@ export function choose(memory, view, focus = 'balanced') {
       pools = [unseen.filter(o => o.action.grid.filter(Boolean).length === size)]
     }
   }
+  const directed = (project || follow) && !alert && !encounter && !free && !testing
+  const intent = directed ? intentionInputs(plan) : []
+  // A live comparison can steer sampling among available options, never
+  // manufacture a target, replay a stale click, or override a safety cue.
   for (const option of pools.flat()) {
     option.priorEdit = previousChange(memory, option.action)
     const row = priorTrial(memory, option.key)
     option.recentlyStopped = memory.steps - row?.stoppedAt < 64
     option.rate = effectRate(row?.observed ?? row?.since)
-    option.inputs = features(model, view, recent, near, visited, space, option)
+    if (directed) option.outlook = forecast(memory, view, option)
+    if (directed && project) option.fit = relevance(memory, view, project.goal, option)
+    option.inputs = features(model, view, recent, near, visited, space, option, intent)
     option.prediction = predict(weights, option.inputs)
     option.evidence = assess(memory, view, option.action, alert)
     const {risk, help} = option.evidence
     const investigate = option.evidence.inspect ? 1.15 : 0
     const protection = follow ? hazard(memory, view, option.action.kind, plan) : 0
-    option.score = (alert ? .35 : 1) * option.prediction.value + help - risk + investigate - protection
+    option.adjustment = directed ? forecastValue(plan.goal, option.outlook) : 0
+    const interest = option.fit && !risk && !(option.outlook?.harm > .5) ?
+      (project.goal.drive === 'understanding' || option.fit === 'practice' ? .16 : .06) : 0
+    option.score = (alert ? .35 : 1) * option.prediction.value + help - risk + investigate - protection + option.adjustment + interest
   }
   // Keep the baseline uniform draw. Only repurpose the extra draws when
   // stationary and exploring freely. Never redirect a study or an alarm.
@@ -345,7 +371,8 @@ export function choose(memory, view, focus = 'balanced') {
   const alternatives = []
   for (const other of ranked) {
     if (other.key === best.key || alternatives.some(x => x.kind === other.action.kind)) continue
-    alternatives.push({kind: other.action.kind, key: other.key, value: other.score})
+    alternatives.push({kind: other.action.kind, key: other.key, value: other.score,
+      ...(other.outlook ? {forecast: other.outlook} : {})})
     if (alternatives.length === 2) break
   }
   const decision = {
@@ -357,6 +384,12 @@ export function choose(memory, view, focus = 'balanced') {
     prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
   }
   if (best.priorEdit) decision.priorEdit = best.priorEdit
+  if (eligible && free) decision.reserved = true
+  if (best.outlook) {
+    decision.forecast = best.outlook
+    decision.forecastAdjustment = best.adjustment
+  }
+  if (best.fit) decision.investigation = best.fit
   if (space.recent) decision.mobility = space.recent
   if (trial?.observed && trial.observed.attempts !== decision.attempts) decision.observed = {...trial.observed}
   if (trial?.response?.step >= model.start && trial.response.step <= memory.steps) decision.response = trial.response
@@ -372,9 +405,14 @@ export function choose(memory, view, focus = 'balanced') {
   if (alert) decision.safety = {cause: alert, question: encounter && alert !== 'air' && alert !== 'death' ?
     contactQuestion(view.contact, best.action.kind) : best.evidence.inspect ?
       'I felt a push. What’s behind me?' : safetyQuestion(alert, view), ...best.evidence}
-  const pursuit = plan?.kind === 'paused' ? 'paused' : follow ? 'pursue' : testing ? 'study' : 'explore'
+  const pursuit = plan?.kind === 'paused' ? 'paused' : directed ? 'pursue' : testing ? 'study' : 'explore'
   const goal = goalBadge(plan, pursuit)
-  const reason = follow && aimed.length ? plan.goal.question + ' ' + plan.note +
+  if (project && directed && best.fit === 'comparison') {
+    goal.note = memory.purpose.hypothesis.question
+    decision.comparison = memory.purpose.hypothesis.start
+  }
+  const reason = project && directed ? goal.question + ' ' + goal.note + (goal.note.endsWith('?') ? '' : '.') :
+    follow && aimed.length ? plan.goal.question + ' ' + plan.note +
     (plan.step ? ' from step ' + plan.step : '') + '.' +
     (plan.hits ? ' I observed it on ' + plan.hits + ' of ' + plan.attempts + ' changes here.' : '') :
     explain(best.action, decision)
@@ -418,6 +456,8 @@ export function learn(memory, before, choice, result, after, fatal = null) {
       train(model, choice.inputs, {step, reward: entry.reward, effect: false, gain: false, terminal: true, harm: true})
     } else breakSequence(model)
     advanceGoal(memory, before, choice, entry, null)
+    observeWorld(memory, before, choice, entry, null)
+    recordPurpose(memory, before, choice, entry, null)
     recordStudy(memory, before, choice, entry)
     memory.recent = [...memory.recent.slice(-7), entry]
     return entry
@@ -528,6 +568,8 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   noteMobility(memory, before, entry, after)
   observeMotion(memory, before, entry)
   advanceGoal(memory, before, choice, entry, after)
+  observeWorld(memory, before, choice, entry, after)
+  recordPurpose(memory, before, choice, entry, after)
   recordStudy(memory, before, choice, entry)
   memory.recent = [...memory.recent.slice(-7), entry]
   // Bounded working memory. Older field journal pages remain readable.

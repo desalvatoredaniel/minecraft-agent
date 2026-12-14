@@ -17,6 +17,9 @@ import { trackAdventure } from './adventure.mjs'
 import { attention, trackCreatures } from './perception.mjs'
 import { pastDays, recordedSteps, sunrise, awaitingReview } from './review.mjs'
 import { previousGoals } from './goals.mjs'
+import { proposeHypothesis } from './hypotheses.mjs'
+import { acceptComparison, comparisonEvidence } from './purpose.mjs'
+import { breakWorld } from './foresight.mjs'
 
 function connect(port, watch) {
   const bot = mineflayer.createBot({
@@ -88,7 +91,7 @@ function connect(port, watch) {
 const overloaded = () => loadavg()[0] >= 2 * availableParallelism()
 const noAdviser = async () => undefined
 const adviserRest = 6 * 60 * 1000
-export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoad = overloaded) {
+export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoad = overloaded, compare = proposeHypothesis) {
   let busy = false, ready, sample, restUntil = 0
   return (memory, view, signal) => {
     if (signal.aborted || memory.version !== 2 || memory.lab?.active || warning(memory, view) || awaitingReview(memory)) return false
@@ -117,20 +120,37 @@ export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoa
     const lab = memory.lab ??= {history: []}
     const last = lab.history.at(-1)
     if (ready) {
-      const {proposal, from, requested} = ready
+      const {proposal, comparison, from, requested} = ready
       ready = undefined
+      if (comparison) {
+        if ((memory.survival?.lastAlarm ?? 0) <= from && now() - requested < 30000 &&
+            memory.steps >= from && memory.steps - from <= 24) acceptComparison(memory, comparison)
+        return false
+      }
       const prior = proposal.lab.history.at(-1)
       const question = proposal.lab.active
       if (question && (memory.survival?.lastAlarm ?? 0) <= from && prior?.start === last?.start && now() - requested < 30000 &&
           memory.steps >= from && memory.steps - from <= 12 && canTest(question, view, memory)) {
-        if (last && prior?.reflection) last.reflection = prior.reflection
         lab.active = {...question, start: memory.steps + 1}
         return false
       }
     }
+    const requested = at, from = memory.steps
+    const s = memory.purpose
+    // Share the single background slot. An unavailable or overloaded
+    // adviser cannot stall the game, or queue up multiple local models.
+    if (s?.evidence?.length >= 12 && !s.hypothesis && from >= (s.nextProposal ?? 0)) {
+      s.nextProposal = from + 48
+      busy = true
+      const held = s.studies.filter(q => from - q.end < 1200)
+      compare(comparisonEvidence(s), signal, requested < restUntil ? null : undefined, held).then(comparison => {
+        if (comparison && !signal.aborted) ready = {comparison, from, requested}
+        busy = false
+      }, () => { busy = false })
+      return true
+    }
     const menu = questions(memory, view)
     if (!menu.length) return false
-    const requested = at, from = memory.steps
     const proposal = {version: memory.version, steps: from, model: {start: memory.model.start},
       recent: memory.recent, trials: studyTrials(memory.trials, memory.pastTrials), grids: memory.grids, lab: structuredClone(lab),
       dayMemory: memory.dayMemory}
@@ -144,7 +164,7 @@ export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoa
 }
 
 export async function explore({vault, join, signal, watch = null, research = null, limit = Infinity, wait = ms => sleep(ms), log = console.log}) {
-  let connection, completed = 0, failures = 0, paused = false
+  let connection, completed = 0, failures = 0, paused = false, fresh = true
   let memory = vault.load()
   let view
   function show(status, observation, choice = null) {
@@ -170,6 +190,7 @@ export async function explore({vault, join, signal, watch = null, research = nul
         if (!connection) {
           connection = join()
           await connection.ready()
+          fresh = true
           continue // Check for edits made while connecting.
         }
         before = connection.observe()
@@ -183,6 +204,12 @@ export async function explore({vault, join, signal, watch = null, research = nul
           deciding = false
           before = connection.observe()
           deciding = true
+        }
+        if (fresh) {
+          breakWorld(memory)
+          if (memory.purpose?.active?.drive === 'survival') memory.purpose.active.progress = 0
+          if (memory.purpose) memory.purpose.safe = 0
+          fresh = false
         }
         choice = choose(memory, before, focus)
         if (researching && !choice.study && !choice.goal && !choice.decision.safety && !choice.decision.encounter) choice.decision.researching = true

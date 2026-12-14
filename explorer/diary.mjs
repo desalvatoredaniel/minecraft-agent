@@ -152,6 +152,7 @@ export function reflect(events, receipt = {}, previous = undefined) {
   const salt = day * 31 + review.step
   const grid = crafts.find(e => !e.label)
   const made = crafts.filter(e => e.label)
+  const exploration = events.find(e => e.type === 'explore' && e.mining)
   const choices = []
   function offer(score, theme, title, lead, question, next, ...sources) {
     const recent = receipt.recent?.includes(title)
@@ -171,12 +172,32 @@ export function reflect(events, receipt = {}, previous = undefined) {
   if (receipt.echo) {
     const {earlier, event} = receipt.echo
     const goal = earned.find(e => e.step === event.step)
-    offer(18, 'transfer', 'More room, same result',
+    const repeat = exploration && receipt.recent?.includes('More room, same result')
+    offer(repeat ? 11 : 18, 'transfer', repeat ? 'Nine squares for ' + label(event) : 'More room, same result',
       (previous?.theme === 'possibility' && previous.day + 1 === day ? 'I have an answer to yesterday’s question. ' : '') +
         'On Day ' + earlier.day + ', at ' + step(earlier) + ', I made “' + label(earlier) + '” in four squares. ' +
         'Today I had nine squares to work with. I kept the same pattern and got the same result at ' + step(event) + '.',
-      'If something I learned in one place still works in another, how far can I take it?',
-      'Will this pattern still work if I move it to a different corner?', goal, event)
+      repeat ? 'How many times do I need to see a pattern before I can trust it?' :
+        'If something I learned in one place still works in another, how far can I take it?',
+      repeat ? 'Which parts of this pattern can I change and still get ' + label(event) + '?' :
+        'Will this pattern still work if I move it to a different corner?', goal, event)
+  }
+  if (exploration?.mining.reversals) {
+    const {latest, reversals, model, random, weighted} = exploration.mining
+    const undo = events.find(e => e.step === latest && e.type === 'explore' && e.name === 'Reversed a recent change')
+    const total = model + random + weighted
+    if (undo) {
+      const choice = offer(12, 'change', 'What I dug back up',
+        'At ' + step(undo) + ' I dug up something I had placed there myself. I had two changes in my notes, ' +
+          'but the second one undid the first.',
+        'If I put the world back the way I found it, what changes in me?',
+        'What could I try with something I placed if I left it there a little longer?', undo, exploration)
+      choice.finding = 'I tried mining ' + times(total) + ' while exploring freely. ' +
+        'I reversed a recent placement ' + times(reversals) + '. ' + (random === total ?
+          'Every dig was a random trial.' : random ?
+            'I picked ' + number(random) + ' at random. My earlier results helped choose the rest.' :
+            'Each of those choices drew on my earlier results.')
+    }
   }
   if (survived) {
     offer(prior?.survived ? 7 : 15, 'survival', prior?.survived ? 'Another dawn' : 'All the way to dawn',
@@ -295,7 +316,7 @@ export function reflect(events, receipt = {}, previous = undefined) {
       sources.push(collected)
     } else finding = 'I don’t have a completed experiment here to check my guesses against yet.'
   } else if (check) sources.push(check.result)
-  const evidence = [...new Set(sources.filter(Boolean))].sort((a, b) => a.step - b.step)
+  const evidence = [...new Set([...sources, exploration].filter(Boolean))].sort((a, b) => a.step - b.step)
     .map(source => events.length - 1 - events.indexOf(source))
   const origin = theme === 'transfer' ? {day: receipt.echo.earlier.day, step: receipt.echo.earlier.step} : selected.origin
   return {day, theme, title, lead, finding, question, next, counts, survived, partial, evidence, topic: check?.result.topic, origin}

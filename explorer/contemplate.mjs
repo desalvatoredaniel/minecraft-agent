@@ -41,6 +41,7 @@ export function lifeQuestion(text) {
 }
 
 const ideas = {
+  change: ['what changes in me when I put the world back', /change|world|back|learn|again|same/],
   continuity: ['memory after starting life again', /again|back|start|memory|memories|life|end|remain|remember|same/],
   resilience: ['knowing whether I was lucky or learned to stay safe', /luck|learn|guess|safe|live|better/],
   creation: ['making something new or finding a hidden pattern', /make|creat|discover|new|pattern|made|making|find/],

@@ -52,6 +52,8 @@ Run `npm run reflect` to catch up missing local entries. Repeated checks reuse q
 
 Search the archive by day, title or first discovery. The search runs in the reader’s browser. An entry can connect a last attempt before dawn to an earlier goal and recovery. When a story repeats, Pip can revisit a matching experiment from the last seven entries and link both measurements. Comparable results require the same question, type of observation and trial count. Other conditions can differ.
 
+For days with a recorded uncertainty-weighted trial, the timeline and diary evidence include **Mining during free exploration**. It counts completed choices outside goals, studies and emergency responses. It separates model picks, uniform random trials and draws weighted by observed results. The final count shows how many free digs undid a confirmed placement in the last 64 steps. A reversal can be useful, for instance when collecting something after using it.
+
 ## Spectator page and YouTube Live
 
 Read the [launch and rollback checklist](docs/launch.md) before enabling an external channel. Use separate terminals for the running player, timeline publisher and encoder.

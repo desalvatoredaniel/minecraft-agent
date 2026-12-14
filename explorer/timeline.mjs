@@ -90,11 +90,42 @@ function publicGoal(badge, step) {
   return {question, detail, start: badge.start}
 }
 
+const freeQuestions = {walk: 'How far can I walk here?', jump: 'Can I get farther by jumping?',
+  swim: 'Can I move through this or rise?', turn: 'Will I see a different kind of surface?',
+  mine: 'Can I change this surface?', use: 'What happens if I use this?',
+  pickup: 'Can I reach this item?', place: 'Can I leave this here?', craft: 'Does this arrangement produce anything?'}
+
+// Free describes the absence of a directed task. Reconstruct the selection
+// method from flags, never from journal prose or a supplied label.
+function freeMethod(row) {
+  const d = row.decision
+  if (typeof d?.exploring !== 'boolean' || d.safety || d.encounter || d.testing || row.study ||
+      row.interrupted || (row.goal && row.goal.pursuit !== 'explore') || !Object.hasOwn(freeQuestions, row.kind)) return
+  return d.exploring ? d.uncertain === true ? 'weighted' : 'random' : 'model'
+}
+
+const validEdit = (prior, step) => integer(prior) && prior > 0 && prior < step && step - prior <= 64
+
+function freeThought(row, method) {
+  const {step, kind, decision: {attempts, effects, priorEdit}} = row
+  const topic = {model: 'Model pick', random: 'Random trial', weighted: 'Testing uncertainty'}[method]
+  const question = ['mine', 'place'].includes(kind) && validEdit(priorEdit, step) ?
+    'What if I reverse my change from step ' + priorEdit.toLocaleString('en-US') + '?' : freeQuestions[kind]
+  const evidence = integer(attempts) && integer(effects) && effects <= attempts && attempts < step ?
+    attempts ? ' · Effect on ' + effects + ' of ' + attempts + ' earlier ' + (attempts === 1 ? 'try' : 'tries') :
+      ' · No earlier trials on record' : ''
+  return {topic, question, findings: activity[kind] + ' · Step ' + step.toLocaleString('en-US') + evidence}
+}
+
+function freeRecord() {
+  return {choices: 0, model: 0, random: 0, weighted: 0, reversals: 0, latest: 0}
+}
+
 export function newTimeline(onDawn = undefined) {
   const days = new Map(), seen = new Map(), crafts = new Set(), collected = new Set()
   const sightings = new Map()
   let last = null, trials = 0, regions = 0, thought = null, lastResult = null, airAlarm = false, kills = 0, nights = 0
-  let goal = null
+  let goal = null, free = freeRecord(), measured = false
   function append(t, row) {
     if (!integer(row?.day) || !row.day || !integer(row.tick) || row.tick >= 24000 ||
         !integer(row.step) || !row.step || !integer(t) || row.step <= (last?.step ?? 0) ||
@@ -109,13 +140,30 @@ export function newTimeline(onDawn = undefined) {
       const practice = review?.day === last.day && integer(review.practiced) && review.practiced > 0 && review.practiced <= 32 ?
         ' Pip rehearsed ' + review.practiced + ' saved ' + (review.practiced === 1 ? 'outcome.' : 'outcomes.') : ''
       const surprises = previous.filter(r => r.type === 'study' && r.verdict === 'Contradicted prediction').length
+      // Only days with an observed weighted draw support the three-way
+      // breakdown. Leave older published days and their evidence intact.
+      const digs = free.model + free.random + free.weighted
+      if (measured) {
+        const detail = 'Pip chose to mine ' + digs + (digs === 1 ? ' time' : ' times') + ' in ' + free.choices +
+          (free.choices === 1 ? ' free choice.' : ' free choices.') + (digs ?
+            ' Model picks ' + free.model + ' · Random trials ' + free.random + ' · Trials weighted by earlier results ' +
+            free.weighted + ' · Recent placements reversed ' + free.reversals : '')
+        previous.push({day: last.day, step: last.step, tick: last.tick, type: 'explore',
+          name: 'Mining during free exploration', detail, mining: free})
+      }
       previous.push({day: last.day, step: last.step, tick: last.tick, type: 'review', name: 'Day ' + last.day + ' in review',
         detail: findings + ' completed ' + (findings === 1 ? 'experiment' : 'experiments') + ' and ' +
           discoveries + ' first ' + (discoveries === 1 ? 'sighting.' : 'sightings.') +
           (surprises ? ' ' + surprises + (surprises === 1 ? ' result' : ' results') + ' went against Pip’s prediction.' : '') + practice})
       onDawn?.(previous, {at: t, gap: day !== last.day + 1, survived: row.survived === last.day ? last.day : null})
     }
-    if (fresh) { days.set(day, []); collected.clear(); sightings.clear() }
+    if (fresh) {
+      days.set(day, [])
+      collected.clear()
+      sightings.clear()
+      free = freeRecord()
+      measured = false
+    }
     const list = days.get(day)
     const add = (type, name, detail, extra = {}) => list.push({day, tick, step, type, name, detail, ...extra})
     if (fresh) add('sunrise', 'Day ' + day + ' begins', tick > 400 ? 'The first recorded moment of this day.' : 'A new day of exploration begins.')
@@ -146,8 +194,18 @@ export function newTimeline(onDawn = undefined) {
       }
       return
     }
+    const method = freeMethod(row)
+    if (method) {
+      free.choices++
+      if (method === 'weighted') measured = true
+      if (row.kind === 'mine') free[method]++
+    }
     const undo = row.feedback?.returnOf
-    if (row.effect && ['mine', 'place'].includes(row.kind) && integer(undo) && undo > 0 && undo < step && step - undo <= 64) {
+    if (row.effect === true && ['mine', 'place'].includes(row.kind) && validEdit(undo, step)) {
+      if (method && row.kind === 'mine') {
+        free.reversals++
+        free.latest = step
+      }
       add('explore', 'Reversed a recent change', 'Pip changed the same spot in the opposite way after step ' +
         undo.toLocaleString('en-US') + '. This counts as a familiar change.')
     }
@@ -213,7 +271,7 @@ export function newTimeline(onDawn = undefined) {
     } else if (sentence && integer(q.limit) && q.limit >= 1 && q.limit <= 12 && integer(q.count)) {
       thought = {question: sentence, topic: topics[q.family],
         count: Math.min(q.limit, q.count + Number(!!(row.decision?.matching ?? row.decision?.testing))), limit: q.limit}
-    }
+    } else if (method) thought = freeThought(row, method)
     const end = row.conclusion
     if (end && sentence && verdicts.has(end.verdict) && found(end.findings)) {
       thought = null

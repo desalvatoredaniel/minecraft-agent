@@ -8,6 +8,50 @@ import { manifest, settings } from './sync.mjs'
 
 const base = {step: 2, day: 1, tick: 40, kind: 'walk', first: ['a'], inventory: {private: true},
   pos: [100, 50, 40], decision: {private: 'private'}, reason: 'private', target: [99], health: 0}
+test('a free choice shows its actual selection method and measured record without copying private reasoning', () => {
+  const t = newTimeline()
+  const ask = (step, decision) => {
+    t.append(step, {...base, step, kind: 'mine', decision: {...decision, private: 'private'}})
+    return t.summary().thought
+  }
+  const picked = ask(101, {exploring: false, priorEdit: 95, attempts: 14, effects: 4})
+  assert.equal(picked.topic, 'Model pick')
+  assert.match(picked.question, /reverse my change from step 95/)
+  assert.match(picked.findings, /4 of 14 earlier tries/)
+  const trial = ask(102, {exploring: true, priorEdit: 1, attempts: 1, effects: 2})
+  assert.equal(trial.topic, 'Random trial')
+  assert.doesNotMatch(trial.question, /reverse/)
+  assert.doesNotMatch(trial.findings, /earlier/)
+  const weighted = ask(103, {exploring: true, uncertain: true, attempts: 0, effects: 0})
+  assert.equal(weighted.topic, 'Testing uncertainty')
+  assert.match(weighted.findings, /No earlier trials/)
+  assert.doesNotMatch(JSON.stringify([picked, trial, weighted]), /private|inventory|reason/)
+})
+
+test('only free decisions count in a daily breakdown, including a day with no mining', () => {
+  const t = newTimeline()
+  let step = 100
+  const act = (day, d, more = {}) => t.append(++step, {...base, step, day, kind: 'mine',
+    decision: {exploring: true, ...d}, ...more})
+  act(1, {})
+  act(2, {uncertain: true}, {kind: 'walk'})
+  act(2, {exploring: false})
+  act(2, {}, {goal: {pursuit: 'explore'}})
+  act(2, {uncertain: true}, {effect: true, feedback: {returnOf: 104}})
+  act(2, {encounter: true})
+  act(2, {safety: {cause: 'health'}})
+  act(2, {testing: true})
+  act(2, {}, {interrupted: true})
+  act(2, {}, {study: {family: 'surface'}})
+  act(2, {}, {goal: {pursuit: 'pursue'}})
+  act(3, {uncertain: true}, {kind: 'jump'})
+  act(4, {})
+  assert.equal(t.days.get(1).some(e => e.mining), false)
+  assert.deepEqual(t.days.get(2).at(-2).mining, {choices: 4, model: 1, random: 1, weighted: 1, reversals: 1, latest: 105})
+  assert.match(t.days.get(3).at(-2).detail, /mine 0 times/)
+  assert.equal(t.days.get(4).some(e => e.mining), false)
+})
+
 test('a reversal links a past step without publishing the location or private inventory', () => {
   const t = newTimeline()
   for (const [step, returnOf] of [[100, 20], [101, 102], [102, 101]]) {

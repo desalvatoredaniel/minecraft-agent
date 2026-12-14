@@ -31,6 +31,27 @@ function fixture(t) {
     read: name => JSON.parse(fs.readFileSync(path.join(out, name + '.json'), 'utf8'))}
 }
 
+test('the diary distinguishes a random dig from a deliberate or weighted choice and links to the measured reversal', async t => {
+  const f = fixture(t)
+  f.append({...before, first: [], kind: 'place', effect: true, decision: {exploring: true, uncertain: true}})
+  f.append({...before, first: [], step: 101, kind: 'mine', effect: true,
+    decision: {exploring: true}, feedback: {returnOf: 100, returning: ['hidden']}})
+  f.append({...before, first: [], step: 102, tick: 23000, kind: 'mine', decision: {exploring: false}})
+  f.append({...before, first: [], step: 103, tick: 23980, kind: 'mine', decision: {exploring: true, uncertain: true}})
+  f.append({...after, step: 104})
+  const reader = historyReader(f.root)
+  await reader.reflect(signal, async () => null)
+  exportFeed(reader, f.out)
+  const events = f.read('day-6')
+  const entry = events[0].entry
+  assert.equal(entry.theme, 'change')
+  assert.match(entry.lead, /step 101/)
+  assert.match(entry.finding, /mining 3 times.*once.*picked 1 at random/)
+  assert.deepEqual(entry.evidence.map(i => events[i].name), ['Reversed a recent change', 'Mining during free exploration'])
+  assert.match(fs.readFileSync(f.note, 'utf8'), /Model picks 1 · Random trials 1 · Trials weighted by earlier results 1/)
+  assert.doesNotMatch(JSON.stringify(events), /hidden|private|returning/)
+})
+
 test('an unfinished day stays private as a diary, dawn ties prose to reversible public evidence, restart reuses it', async t => {
   const f = fixture(t)
   f.append(before)

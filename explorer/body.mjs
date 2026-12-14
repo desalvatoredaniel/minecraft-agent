@@ -143,14 +143,17 @@ async function mine(bot, block, face, interrupted) {
   }
 }
 
-async function place(bot, block, face, name) {
+async function place(bot, block, face, action) {
+  const name = action.item
   const item = bot.inventory.items().find(stack => stack.name === name)
   if (!item) return 'Item no longer in inventory'
   await bot.equip(item, 'hand')
   if (bot.heldItem?.name !== name) return 'Could not hold that item'
   bot.setControlState('sneak', true)
   const placed = (old, next) => {
-    if (!next?.position.equals(block.position.plus(face)) || next.shapes?.length !== 0 || old?.name === next.name) return
+    if (!next?.position.equals(block.position.plus(face)) || old?.name === next.name) return
+    action.placed = {pos: next.position.toArray(), name: next.name}
+    if (next.shapes?.length !== 0) return
     const recent = (contacts.get(bot) ?? []).filter(x => !x.pos.equals(next.position))
     contacts.set(bot, [{pos: next.position.clone(), face: face.clone(), name: next.name}, ...recent.slice(0, 7)])
   }
@@ -242,7 +245,7 @@ async function attempt(bot, action, interrupted) {
       const face = vector(hit.face)
       if (!block || block.name !== target.name) return 'Target no longer visible or in reach'
       if (kind === 'mine') return mine(bot, block, face, interrupted)
-      if (kind === 'place') return place(bot, block, face, action.item)
+      if (kind === 'place') return place(bot, block, face, action)
       return use(bot, block, face, kind === 'craft' ? action.grid : null, interrupted)
     }
     default: throw new Error('Unknown motor action')

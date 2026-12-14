@@ -146,6 +146,11 @@ export function newTimeline(onDawn = undefined) {
       }
       return
     }
+    const undo = row.feedback?.returnOf
+    if (row.effect && ['mine', 'place'].includes(row.kind) && integer(undo) && undo > 0 && undo < step && step - undo <= 64) {
+      add('explore', 'Reversed a recent change', 'Pip changed the same spot in the opposite way after step ' +
+        undo.toLocaleString('en-US') + '. This counts as a familiar change.')
+    }
     const loss = Number.isFinite(row.damage) ? row.damage : -row.health
     if (loss > 0 && loss <= 100) add('health', 'Took ' + +loss.toFixed(2) + ' damage', 'Pip was ' + activity[row.kind].toLowerCase() + ' at the time.')
     if (row.beforeDamage > 0 && row.beforeDamage <= 100 && Number.isFinite(row.beforeDamage)) {

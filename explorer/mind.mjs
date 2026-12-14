@@ -3,6 +3,7 @@ import { matches, recordStudy, studyBadge } from './science.mjs'
 import { assess, noteSafety, warning, recoveryOptions, safetyQuestion } from './survival.mjs'
 import { awardSurvival } from './adventure.mjs'
 import { attention } from './perception.mjs'
+import { previousChange, feedback } from './experience.mjs'
 import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
 
 export const newMemory = (seed = undefined) => ({
@@ -167,7 +168,7 @@ function candidates(view, memory, last, study, plan) {
   return {all: pools(groups), tests: pools(experiments), aimed: pools(goals)}
 }
 
-function features(model, view, recent, near, visited, {action, key}) {
+function features(model, view, recent, near, visited, {action, key, priorEdit}) {
   const {kind, target, grid, item, degrees} = action
   const last = recent.at(-1)
   const symbol = name => model.seen.indexOf(name)
@@ -189,6 +190,7 @@ function features(model, view, recent, near, visited, {action, key}) {
   if (last?.damage || view.damage) common.push('hurt')
   if (last?.result === 'death') common.push('respawn')
   const labels = [kind + '/scene=' + context(view) + '/' + near]
+  if (priorEdit) labels.push('revisit')
   if (travel(kind) || kind === 'turn') labels.push('visited=' + visited(degrees || 0))
   if (degrees) labels.push('rotation=' + degrees)
   if (target) {
@@ -243,7 +245,8 @@ function explain(action, decision) {
     : decision.adjusted ? 'I chose the best score after accounting for previous injuries.' : 'My model predicted the most progress for this choice.'
   const evidence = attempts ? effect + ' on ' + effects + ' of ' + attempts + ' earlier tries.' : 'No previous training examples for this experiment.'
   const recall = example ? ' At step ' + example.step + ' my inventory changed by ' + example.changes.join(', ') + '.' : ''
-  return (decision.encounter ? contactQuestion(decision.contact, kind, decision.inspect) : question) + ' ' +
+  const test = decision.priorEdit ? 'What happens if I reverse my change from step ' + decision.priorEdit + '?' : question
+  return (decision.encounter ? contactQuestion(decision.contact, kind, decision.inspect) : test) + ' ' +
     (decision.inspect ? 'I’m turning toward the last direction I noticed.' : why) + ' ' + evidence + recall
 }
 
@@ -302,6 +305,7 @@ export function choose(memory, view, focus = 'balanced') {
     }
   }
   for (const option of pools.flat()) {
+    option.priorEdit = previousChange(memory, option.action)
     option.inputs = features(model, view, recent, near, visited, option)
     option.prediction = predict(weights, option.inputs)
     option.evidence = assess(memory, view, option.action, alert)
@@ -332,6 +336,7 @@ export function choose(memory, view, focus = 'balanced') {
     example: example?.step >= model.start && example.changes.length ? {step: example.step, changes: example.changes} : null,
     prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
   }
+  if (best.priorEdit) decision.priorEdit = best.priorEdit
   if (view.contact) {
     decision.contact = view.contact
     decision.encounter = encounter
@@ -364,6 +369,7 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   const {action: {kind}, key} = choice
   const {model} = memory
   const pending = {step, kind, key, reason: choice.reason, grid: choice.action.grid, decision: choice.decision,
+    feedback: undefined, elapsedMs: undefined,
     health: undefined, damage: undefined, beforeDamage: undefined, recovered: undefined, review: undefined,
     target: choice.action.target?.pos, day: before.day, tick: before.tick}
   if (!after) {
@@ -452,8 +458,6 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   const recent = memory.recent.filter(r => r.step >= model.start && !r.interrupted)
   const separation = Math.min(...[before, ...recent].map(row => displacement(row.pos, after.pos)))
   const progress = Math.min(1, Math.max(0, separation - .15) / 1.75)
-  const newGain = gains.some(name => !count(before.inventory, name))
-  const distinct = effect && !recent.some(r => r.key === key && r.effect)
   const surprise = choice.decision.prediction ? Math.abs(Number(effect) - choice.decision.prediction.effect) : 0
   const information = (.3 + .42 * surprise) / Math.sqrt(since.attempts)
   const entry = {
@@ -461,8 +465,11 @@ export function learn(memory, before, choice, result, after, fatal = null) {
     distance: +distance.toFixed(2), rise: +(after.pos[1] - before.pos[1]).toFixed(2),
     health: +(after.health - before.health).toFixed(2), reward: 0
   }
-  const reward = noteSafety(memory, before, after, entry) ?? Math.min(1, -.12 + .16 * progress + .24 * Number(newRegion) +
-    .52 * Number(!!newLabels.length) + .27 * Number(newGain) + .18 * Number(distinct) + .8 * Number(newGrid) + information)
+  const safety = noteSafety(memory, before, after, entry)
+  const {fresh, returnOf, cost} = feedback(memory, before, choice, entry, after, gains, safety != null)
+  const distinct = effect && !returnOf && !recent.some(r => r.key === key && r.effect)
+  const reward = safety ?? Math.min(1, -.12 + .16 * progress + .24 * Number(newRegion) +
+    .52 * Number(!!newLabels.length) + .27 * Number(fresh) + .18 * Number(distinct) + .8 * Number(newGrid) + information - cost)
   entry.reward = +reward.toFixed(3)
   train(model, choice.inputs, {reward, effect, gain: !!gains.length, harm, step, night: before.nightStarted})
   awardSurvival(memory, before, entry, after)

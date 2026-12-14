@@ -8,6 +8,16 @@ import { manifest, settings } from './sync.mjs'
 
 const base = {step: 2, day: 1, tick: 40, kind: 'walk', first: ['a'], inventory: {private: true},
   pos: [100, 50, 40], decision: {private: 'private'}, reason: 'private', target: [99], health: 0}
+test('a reversal links a past step without publishing the location or private inventory', () => {
+  const t = newTimeline()
+  for (const [step, returnOf] of [[100, 20], [101, 102], [102, 101]]) {
+    t.append(step, {...base, step, kind: 'mine', effect: true, feedback: {returnOf, returning: ['private']}})
+  }
+  const reversals = t.days.get(1).filter(e => e.name === 'Reversed a recent change')
+  assert.equal(reversals.length, 1)
+  assert.match(reversals[0].detail, /step 101/)
+  assert.doesNotMatch(JSON.stringify(reversals), /private|pos"|target/)
+})
 test('public sightings are spaced out, hearing never identifies a creature and old positions stay private', () => {
   const t = newTimeline()
   const contact = {source: 'sight', name: 'shadow', distance: 5.51, offset: -63, age: 1, id: 9083, pos: [9912], notes: 'private'}

@@ -156,7 +156,9 @@ export async function explore({vault, join, signal, watch = null, research = nul
         if (research && focus === 'balanced' && !choice.study && !choice.goal && !choice.decision.safety && !choice.decision.encounter) choice.decision.researching = true
         show('Exploring · ' + (choice.decision.safety ? 'recovering' : focus), before, choice)
         deciding = false
+        const started = performance.now()
         result = await connection.act(choice.action)
+        choice.elapsedMs = Math.round(performance.now() - started)
         await connection.settle?.(choice.decision.safety || choice.decision.encounter ? 0 : 500)
         after = connection.observe(true)
       } catch (error) {

@@ -89,11 +89,25 @@ try {
   await bot.look(0, 0, true)
   const support = sense(bot).blocks.find(b => b.name === 'stone' && b.pos[1] === 150)
   assert.ok(support)
-  assert.equal(await perform(bot, {kind: 'place', item: 'oak_button', target: support}), 'Placement observed')
+  const edits = newMemory(331)
+  const edit = async action => {
+    const before = sense(bot)
+    const result = await perform(bot, action)
+    return learn(edits, before, {action, key: action.kind + ' ' + action.target.name, decision: {},
+      inputs: encode(action.kind, []), reason: 'fixture'}, result, sense(bot))
+  }
+  const put = {kind: 'place', item: 'oak_button', target: support, placed: undefined}
+  const placement = await edit(put)
+  assert.equal(placement.result, 'Placement observed')
   const attached = sense(bot).blocks.find(b => b.name === 'oak_button')
   assert.ok(attached, 'can reidentify a non-colliding attachment')
+  assert.deepEqual(put.placed, {pos: attached.pos, name: attached.name})
   assert.equal(await perform(bot, {kind: 'use', target: attached}), 'State changed after use')
   console.log('PASS observed and used a real placed attachment without a collision shape')
+  const removal = await edit({kind: 'mine', target: attached})
+  assert.equal(removal.effect, true)
+  assert.equal(removal.feedback?.returnOf, placement.step)
+  console.log('PASS confirmed reversal using the actual position of the server placement')
   send('setblock 0 150 -1 air')
   send('setblock 0 150 -2 air')
   send('summon zombie 0.5 150 -1.5 {NoAI:1b,Health:1.0f,PersistenceRequired:1b}')

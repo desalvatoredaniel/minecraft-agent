@@ -121,12 +121,23 @@ function freeRecord() {
   return {choices: 0, model: 0, random: 0, weighted: 0, reversals: 0, latest: 0}
 }
 
+function freeTiming() {
+  return {enabled: false, count: 0, allMs: 0, mineMs: 0}
+}
+
+function duration(ms) {
+  const seconds = Math.round(ms / 1000)
+  if (!seconds && ms) return 'under 1s'
+  return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's'
+}
+
 export function newTimeline(onDawn = undefined) {
   const days = new Map(), seen = new Map(), crafts = new Set(), collected = new Set()
   const sightings = new Map()
   let last = null, trials = 0, regions = 0, thought = null, lastResult = null, airAlarm = false, kills = 0, nights = 0
   let goal = null, free = freeRecord(), measured = false
-  function append(t, row) {
+  let timing = freeTiming()
+  function append(t, row, elapsed = undefined) {
     if (!integer(row?.day) || !row.day || !integer(row.tick) || row.tick >= 24000 ||
         !integer(row.step) || !row.step || !integer(t) || row.step <= (last?.step ?? 0) ||
         row.day < (last?.day ?? 0) || typeof row.kind !== 'string' || !Object.hasOwn(activity, row.kind)) return
@@ -144,12 +155,18 @@ export function newTimeline(onDawn = undefined) {
       // breakdown. Leave older published days and their evidence intact.
       const digs = free.model + free.random + free.weighted
       if (measured) {
+        // Compare like intervals, from recorded choice through the result
+        // including settling. Omit the whole ratio if any interval is missing.
+        const timed = timing.enabled && timing.count === free.choices && timing.allMs > 0
+        const share = timed ? ' · Mining took ' + duration(timing.mineMs) + ' of ' + duration(timing.allMs) +
+          ' (' + Math.round(100 * timing.mineMs / timing.allMs) + '%) from choice to result.' : ''
         const detail = 'Pip chose to mine ' + digs + (digs === 1 ? ' time' : ' times') + ' in ' + free.choices +
           (free.choices === 1 ? ' free choice.' : ' free choices.') + (digs ?
             ' Model picks ' + free.model + ' · Random trials ' + free.random + ' · Trials weighted by earlier results ' +
-            free.weighted + ' · Recent placements reversed ' + free.reversals : '')
+            free.weighted + ' · Recent placements reversed ' + free.reversals : '') + share
         previous.push({day: last.day, step: last.step, tick: last.tick, type: 'explore',
-          name: 'Mining during free exploration', detail, mining: free})
+          name: 'Mining during free exploration', detail, mining: free,
+          ...(timed ? {timing: {allMs: timing.allMs, mineMs: timing.mineMs}} : {})})
       }
       previous.push({day: last.day, step: last.step, tick: last.tick, type: 'review', name: 'Day ' + last.day + ' in review',
         detail: findings + ' completed ' + (findings === 1 ? 'experiment' : 'experiments') + ' and ' +
@@ -162,6 +179,7 @@ export function newTimeline(onDawn = undefined) {
       collected.clear()
       sightings.clear()
       free = freeRecord()
+      timing = freeTiming()
       measured = false
     }
     const list = days.get(day)
@@ -199,6 +217,12 @@ export function newTimeline(onDawn = undefined) {
       free.choices++
       if (method === 'weighted') measured = true
       if (row.kind === 'mine') free[method]++
+      if (method === 'weighted' && row.decision.effort) timing.enabled = true
+      if (integer(elapsed) && elapsed > 0 && elapsed <= 30000) {
+        timing.count++
+        timing.allMs += elapsed
+        if (row.kind === 'mine') timing.mineMs += elapsed
+      }
     }
     const undo = row.feedback?.returnOf
     if (row.effect === true && ['mine', 'place'].includes(row.kind) && validEdit(undo, step)) {
@@ -313,11 +337,11 @@ export function historyReader(root) {
   const journal = diary(root)
   const timeline = newTimeline(journal.closeDay)
   const sender = broadcastStatus(root)
-  let current, offset = 0, earliest, history
+  let current, offset = 0, earliest, history, started
   function readDay(day) {
     const file = path.join(source, 'Day ' + String(day).padStart(5, '0'), 'events.jsonl')
     if (!fs.existsSync(file)) return
-    if (day !== current) { current = day; offset = 0 }
+    if (day !== current) { current = day; offset = 0; started = undefined }
     const size = fs.statSync(file).size
     if (size <= offset) return
     const descriptor = fs.openSync(file, 'r')
@@ -330,11 +354,17 @@ export function historyReader(root) {
         if (end === -1) break
         offset += end + 1
         for (const line of bytes.toString('utf8', 0, end).split('\n')) {
-          if (!line.includes('"type":"end"')) continue
+          if (!line.includes('"type":"end"') && !line.includes('"type":"begin"')) continue
           try {
             const {t, type, data} = JSON.parse(line)
+            if (type === 'begin') {
+              started = data?.day === day && integer(t) ? {step: data.step, kind: data.kind, t} : undefined
+              continue
+            }
             if (type !== 'end' || data?.day !== day) continue
-            timeline.append(t, data)
+            const elapsed = started && started.step === data.step && started.kind === data.kind ? t - started.t : undefined
+            started = undefined
+            timeline.append(t, data, elapsed)
             if (!earliest && integer(data.step)) earliest = data.step
           } catch { /* A power loss can leave a torn final row. */ }
         }

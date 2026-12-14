@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { newMemory, choose, learn } from './mind.mjs'
 import { encode } from './brain.mjs'
-import { effectRate, previousChange, sampleUncertain } from './experience.mjs'
+import { effectRate, previousChange, recentEffort, sampleUncertain } from './experience.mjs'
 
 const floor = {name: 'base', pos: [1, 1, 0], face: [0, 1, 0], distance: 2}
 const block = {name: 'sample', pos: [1, 2, 0], face: [0, 1, 0], distance: 2}
@@ -38,6 +38,69 @@ test('extra exploratory draws favor unknown or mixed results, with equal baselin
   assert.ok(weighted.get(no) > 0 && weighted.get(no) < weighted.get(unknown) / 10)
   assert.equal(weighted.get(unknown), weighted.get(mixed))
   assert.equal(effectRate({attempts: 1, effects: 2}), .5)
+})
+
+test('equal uncertainty favors a less practiced control and a faster target without excluding either slow option', () => {
+  const option = (kind, key) => ({action: {kind}, key, rate: .5})
+  const a = option('reach', 'reach A'), b = option('reach', 'reach B')
+  const c = option('rotate', 'rotate C')
+  const memory = {steps: 72, experience: {timings: [
+    {step: 8, kind: 'rotate', key: c.key, ms: 16000}, // expired
+    {step: 9, kind: 'reach', key: a.key, ms: 7000},
+    {step: 70, kind: 'reach', key: a.key, ms: 9000},
+    {step: 71, kind: 'reach', key: b.key, ms: 100},
+    {step: 72, kind: 'reach', key: b.key, ms: 17000}, // above action deadline
+    {step: 73, kind: 'rotate', key: c.key, ms: 3000} // future
+  ]}}
+  assert.deepEqual(recentEffort(memory, a), {uses: 3, timed: 2, meanMs: 8000})
+  assert.deepEqual(recentEffort(memory, b), {uses: 3, timed: 1, meanMs: 100})
+  assert.deepEqual(recentEffort(memory, c), {uses: 0, timed: 0, meanMs: 0})
+  const count = pools => {
+    const counts = new Map()
+    for (let i = 0; i < 900; i++) {
+      const pick = sampleUncertain(pools, (i + .5) / 900, memory)
+      counts.set(pick.key, (counts.get(pick.key) ?? 0) + 1)
+    }
+    return counts
+  }
+  assert.deepEqual(count([[a, b]]), new Map([[a.key, 100], [b.key, 800]]))
+  assert.deepEqual(count([[b], [c]]), new Map([[b.key, 300], [c.key, 600]]))
+  memory.steps += 64
+  assert.deepEqual(count([[a, b]]), new Map([[a.key, 450], [b.key, 450]]))
+})
+
+test('timings are bounded to voluntary trials, persist across reloads and affect only extra draws', () => {
+  const m = newMemory(27)
+  for (let i = 0; i < 66; i++) {
+    if (i % 2) learn(m, placed, attempt(mine, 8000), 'Target changed in view', {...placed, blocks: [floor]})
+    else learn(m, placed, attempt(mine, 8000), 'Digging attempted', placed)
+  }
+  assert.equal(m.experience.timings.length, 64)
+  const observed = attempt(mine, 500)
+  assert.deepEqual(recentEffort(m, observed), {uses: 64, timed: 64, meanMs: 8000})
+  const copy = JSON.parse(JSON.stringify(m))
+  learn(m, placed, {...observed, decision: {encounter: true}}, 'Digging stopped', placed)
+  learn(m, placed, {...observed, decision: {safety: {cause: 'hurt'}}}, 'Digging stopped', placed)
+  assert.deepEqual(recentEffort(m, observed), {uses: 62, timed: 62, meanMs: 8000})
+  assert.deepEqual(recentEffort(copy, observed), {uses: 64, timed: 64, meanMs: 8000})
+  const legacy = structuredClone(copy)
+  delete legacy.experience.timings
+  let uniform = 0, model = 0, weighted = 0, fewer = 0
+  for (let i = 0; i < 500; i++) {
+    const a = choose(copy, placed), b = choose(legacy, placed)
+    assert.equal(!!a.decision.uncertain, !!b.decision.uncertain)
+    if (a.decision.uncertain) {
+      weighted++
+      assert.ok(a.decision.effort)
+      fewer += Number(b.action.kind === 'mine') - Number(a.action.kind === 'mine')
+    } else {
+      assert.equal(a.decision.effort, undefined)
+      assert.equal(a.key, b.key)
+      if (a.decision.exploring) uniform++
+      else model++
+    }
+  }
+  assert.ok(uniform && model && weighted && fewer > 0, JSON.stringify({uniform, model, weighted, fewer}))
 })
 
 test('the model gets prior rates as evidence while free exploration keeps both uniform and weighted trials', () => {

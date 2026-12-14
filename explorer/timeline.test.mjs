@@ -8,6 +8,19 @@ import { manifest, settings } from './sync.mjs'
 
 const base = {step: 2, day: 1, tick: 40, kind: 'walk', first: ['a'], inventory: {private: true},
   pos: [100, 50, 40], decision: {private: 'private'}, reason: 'private', target: [99], health: 0}
+test('an unpaired or stalled free choice suppresses the time share without losing the choice counts', () => {
+  for (const elapsed of [undefined, 0, -1, 30001, Infinity]) {
+    const t = newTimeline()
+    t.append(10000, {...base, kind: 'mine', decision: {exploring: true, uncertain: true, effort: {}}}, 7800)
+    t.append(20000, {...base, step: 3, decision: {exploring: false}}, elapsed)
+    t.append(21000, {...base, step: 4, day: 2})
+    const report = t.days.get(1).find(e => e.mining)
+    assert.equal(report.mining.choices, 2)
+    assert.equal(report.timing, undefined)
+    assert.doesNotMatch(report.detail, /%/)
+  }
+})
+
 test('a free choice shows its actual selection method and measured record without copying private reasoning', () => {
   const t = newTimeline()
   const ask = (step, decision) => {

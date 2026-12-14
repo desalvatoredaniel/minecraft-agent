@@ -52,6 +52,38 @@ test('the diary distinguishes a random dig from a deliberate or weighted choice 
   assert.doesNotMatch(JSON.stringify(events), /hidden|private|returning/)
 })
 
+test('daily mining time matches recorded choices across incremental reads, excludes recovery and survives restart', async t => {
+  const f = fixture(t)
+  const reader = historyReader(f.root)
+  const directory = captureDir(f.root, 6)
+  fs.mkdirSync(directory, {recursive: true})
+  const start = (data, t) => fs.appendFileSync(path.join(directory, 'events.jsonl'),
+    JSON.stringify({type: 'begin', data, t}) + '\n')
+  const move = {...before, decision: {exploring: false}}
+  const dig = {...before, kind: 'mine', step: 101, tick: 4000,
+    decision: {exploring: true, uncertain: true, effort: {private: 'hidden'}}}
+  const danger = {...dig, step: 102, tick: 23985, decision: {exploring: true, safety: {cause: 'hurt'}}}
+  start(move, 1000)
+  reader.update()
+  f.append(move, 3000)
+  start(dig, 5000)
+  reader.update()
+  f.append(dig, 13000)
+  start(danger, 15000)
+  f.append(danger, 20000)
+  f.append({...after, step: 103}, 21000)
+  await reader.reflect(signal, async () => null)
+  exportFeed(reader, f.out)
+  const report = f.read('day-6').find(e => e.mining)
+  assert.deepEqual(report.timing, {allMs: 10000, mineMs: 8000})
+  assert.match(report.detail, /Mining took 8s of 10s \(80%\) from choice to result/)
+  assert.ok(fs.readFileSync(f.note, 'utf8').includes(report.detail))
+  assert.doesNotMatch(JSON.stringify(report), /hidden|private|effort/)
+  const restart = historyReader(f.root)
+  restart.update()
+  assert.deepEqual(restart.days.get(6).find(e => e.mining), report)
+})
+
 test('an unfinished day stays private as a diary, dawn ties prose to reversible public evidence, restart reuses it', async t => {
   const f = fixture(t)
   f.append(before)

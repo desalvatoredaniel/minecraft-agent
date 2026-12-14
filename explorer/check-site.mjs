@@ -153,11 +153,17 @@ try {
   assert.equal(await page.locator('#diary-day').inputValue(), '2')
   await searchDiary.fill('crafting_table')
   await page.locator('#entry-list a[data-day="5"] small').waitFor()
-  assert.equal(await page.locator('#entry-list a').count(), 1)
+  // A single first discovery can be followed by many diary titles.
+  assert.equal(await page.locator('#entry-list a small').count(), 1)
+  assert.ok((await page.locator('#entry-list a').allTextContents()).every(text => /crafting table/i.test(text)))
+  if (Number(latest) >= 16) {
+    assert.match(await page.locator('#entry-list a[data-day="16"] strong').innerText(), /crafting table/i)
+  }
   await searchDiary.fill('day 5')
   assert.equal(await page.locator('#entry-list a').count(), 1)
   await searchDiary.fill('i MaDe iT')
-  assert.equal(await page.locator('#entry-list a').first().getAttribute('href'), '#diary/5')
+  assert.equal(await page.locator('#entry-list a[data-day="5"]').getAttribute('href'), '#diary/5')
+  assert.ok((await page.locator('#entry-list strong').allTextContents()).every(text => /i made it/i.test(text)))
   if (Number(latest) >= 12) {
     await searchDiary.fill('12')
     await page.locator('#entry-list a[data-day="12"]').click()

@@ -13,16 +13,33 @@ export function effectRate(since) {
   return (since.effects + 1) / (since.attempts + 2)
 }
 
+// Count practice with a control across targets. Estimate its duration
+// only from the same action key. An unfamiliar target inherits no delay.
+export function recentEffort(memory, option) {
+  let uses = 0, timed = 0, ms = 0
+  for (const row of memory?.experience?.timings ?? []) {
+    const age = memory.steps - row.step
+    if (!Number.isSafeInteger(age) || age < 0 || age >= horizon || row.kind !== option.action.kind ||
+        !Number.isSafeInteger(row.ms) || row.ms < 1 || row.ms > 16000) continue
+    uses++
+    if (row.key === option.key) { timed++; ms += row.ms }
+  }
+  return {uses, timed, meanMs: timed ? Math.round(ms / timed) : 0}
+}
+
 // Only the extra free draws triggered by staying in one place use this
-// distribution. Weight by the variance of the predicted binary outcome.
-// Averaging per verb keeps a large pool of targets from dominating a draw.
-export function sampleUncertain(pools, fraction) {
+// distribution. Mixed outcomes alone need not imply a lack of evidence.
+// Discount recent practice and time spent, with a one-second floor so
+// cheap clicks don't take over. Average per control before sampling.
+export function sampleUncertain(pools, fraction, memory = undefined) {
   const candidates = []
   let total = 0
   for (const pool of pools) {
     for (const option of pool) {
       const p = option.rate
-      total += p * (1 - p) / pool.length
+      const {uses, meanMs} = recentEffort(memory, option)
+      const weight = p * (1 - p) / (3 + uses) / Math.max(1, meanMs / 1000)
+      total += weight / pool.length
       candidates.push({option, end: total})
     }
   }
@@ -53,6 +70,13 @@ export function feedback(memory, before, choice, entry, after, gains, safety = f
   const {action, elapsedMs} = choice
   const state = memory.experience ??= {held: [], edits: []}
   const recent = row => entry.step - row.step <= horizon
+  // Exclude forced responses. Voluntary trials, studies and goals can
+  // inform later sampling, never the outcome of the current decision.
+  if (!safety && !choice.decision?.safety && !choice.decision?.encounter &&
+      Number.isSafeInteger(elapsedMs) && elapsedMs > 0 && elapsedMs <= 16000) {
+    const timing = {step: entry.step, kind: action.kind, key: entry.key, ms: elapsedMs}
+    state.timings = [...(state.timings ?? []).filter(t => entry.step - t.step < horizon), timing].slice(-horizon)
+  }
   const held = new Set(state.held.filter(recent).map(row => row.name))
   const returning = gains.filter(name => !before.inventory[name] && held.has(name))
   const fresh = gains.some(name => !before.inventory[name] && !held.has(name))

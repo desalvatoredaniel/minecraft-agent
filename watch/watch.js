@@ -64,6 +64,9 @@ el('inspect').onclick = () => {
       (step.goal.evidence ? ' based on step ' + step.goal.evidence : '') + '.' :
     d.testing && d.choices === 1 ? 'This was the only matching test for the current question.' :
     !d.trained ? 'The network has no experience, so all its initial scores are equal.' :
+    d.uncertain && d.effort ? 'Pip sampled a trial using past results. Slow or frequently tried actions had less weight.' +
+      (d.effort.timed ? ' This one averaged ' + (d.effort.meanMs / 1000).toFixed(1) + 's across ' + d.effort.timed +
+        (d.effort.timed === 1 ? ' recent try.' : ' recent tries.') : ' Pip had no recent timing for this action.') :
     d.uncertain ? 'Pip sampled a trial using past results. It gave unfamiliar actions and mixed results more chances.' :
     d.exploring ? 'Pip tried a random action' + group + ' to gather evidence.' :
       'Pip chose the highest score' + group + (d.testing ? ' among the matching tests.' : '.')) +

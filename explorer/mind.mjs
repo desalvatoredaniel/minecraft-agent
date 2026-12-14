@@ -3,7 +3,7 @@ import { matches, recordStudy, studyBadge } from './science.mjs'
 import { assess, noteSafety, warning, recoveryOptions, safetyQuestion } from './survival.mjs'
 import { awardSurvival } from './adventure.mjs'
 import { attention } from './perception.mjs'
-import { previousChange, feedback, effectRate, sampleUncertain } from './experience.mjs'
+import { previousChange, feedback, effectRate, recentEffort, sampleUncertain } from './experience.mjs'
 import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
 
 export const newMemory = (seed = undefined) => ({
@@ -242,8 +242,11 @@ function explain(action, decision) {
     mine: 'The target changed', place: 'I saw a placement', craft: 'I made something', use: 'I saw a response', attack: 'I observed a hit'
   }[kind]
   const {trained, exploring, near, attempts, effects, example} = decision
+  const timing = decision.effort
   const why = decision.testing && decision.choices === 1 ? 'This is the available test for my question.' : !trained ? 'First try with a blank model.' : exploring
-    ? decision.uncertain ? 'I’ve stayed near one spot. I’m giving unfamiliar tests and mixed results more chances.' :
+    ? decision.uncertain ? 'I’m sampling unfamiliar tests and mixed results, giving less weight to slow or repeated trials.' +
+      (timing?.timed ? ' This averaged ' + (timing.meanMs / 1000).toFixed(1) + ' seconds over ' + timing.timed +
+        (timing.timed === 1 ? ' recent try.' : ' recent tries.') : '') :
       near ? 'I’ve stayed close to one spot. I’m sampling an action.' : 'I’m sampling an action to learn from it.'
     : decision.adjusted ? 'I chose the best score after accounting for previous injuries.' : 'My model predicted the most progress for this choice.'
   const evidence = attempts ? effect + ' on ' + effects + ' of ' + attempts + ' earlier tries.' : 'No previous training examples for this experiment.'
@@ -327,7 +330,7 @@ export function choose(memory, view, focus = 'balanced') {
   const uncertain = exploring && near && roll >= baseline && !alert && !encounter && !testing &&
     !study && !follow && focus === 'balanced' && pools === all
   const ranked = pools.flat().sort((a, b) => b.score - a.score)
-  const best = uncertain ? sampleUncertain(pools, random(model)) : exploring ? pick(model, pick(model, pools)) : ranked[0]
+  const best = uncertain ? sampleUncertain(pools, random(model), memory) : exploring ? pick(model, pick(model, pools)) : ranked[0]
   const trial = memory.trials[best.key]
   const example = trial?.example
   const alternatives = []
@@ -345,7 +348,10 @@ export function choose(memory, view, focus = 'balanced') {
     prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
   }
   if (best.priorEdit) decision.priorEdit = best.priorEdit
-  if (uncertain) decision.uncertain = true
+  if (uncertain) {
+    decision.uncertain = true
+    decision.effort = recentEffort(memory, best)
+  }
   if (view.contact) {
     decision.contact = view.contact
     decision.encounter = encounter

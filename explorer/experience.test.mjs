@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { newMemory, choose, learn } from './mind.mjs'
 import { encode } from './brain.mjs'
-import { previousChange } from './experience.mjs'
+import { effectRate, previousChange, sampleUncertain } from './experience.mjs'
 
 const floor = {name: 'base', pos: [1, 1, 0], face: [0, 1, 0], distance: 2}
 const block = {name: 'sample', pos: [1, 2, 0], face: [0, 1, 0], distance: 2}
@@ -17,6 +17,53 @@ function attempt(action, elapsedMs = 500) {
 }
 const put = m => learn(m, carried, attempt(place), 'Placement observed', placed)
 const take = m => learn(m, placed, attempt(mine), 'Target changed in view', carried)
+
+test('extra exploratory draws favor unknown or mixed results, with equal baseline mass per control', () => {
+  const unknown = {rate: effectRate(undefined)}, mixed = {rate: effectRate({attempts: 50, effects: 25})}
+  const no = {rate: effectRate({attempts: 118, effects: 0})}
+  const yes = {rate: effectRate({attempts: 118, effects: 118})}
+  const count = pools => {
+    const counts = new Map()
+    for (let i = 0; i < 1000; i++) {
+      const trial = sampleUncertain(pools, (i + .5) / 1000)
+      counts.set(trial, (counts.get(trial) || 0) + 1)
+    }
+    return counts
+  }
+  const balanced = count([[unknown], Array(32).fill(mixed)])
+  assert.equal(balanced.get(unknown), 500)
+  assert.equal(balanced.get(mixed), 500)
+  const weighted = count([[no, yes], [unknown, mixed]])
+  assert.equal(weighted.get(no), weighted.get(yes))
+  assert.ok(weighted.get(no) > 0 && weighted.get(no) < weighted.get(unknown) / 10)
+  assert.equal(weighted.get(unknown), weighted.get(mixed))
+  assert.equal(effectRate({attempts: 1, effects: 2}), .5)
+})
+
+test('the model gets prior rates as evidence while free exploration keeps both uniform and weighted trials', () => {
+  const m = newMemory(105)
+  for (let i = 0; i < 8; i++) learn(m, placed, attempt(mine), 'Digging stopped', placed)
+  const replay = structuredClone(m)
+  const known = Array.from({length: 180}, () => choose(m, placed))
+  const again = Array.from({length: 180}, () => choose(replay, placed))
+  assert.deepEqual(again.map(c => [c.key, c.decision.uncertain]), known.map(c => [c.key, c.decision.uncertain]))
+  assert.ok(known.some(c => c.decision.uncertain && c.decision.exploring && /mixed results/.test(c.reason)))
+  const uniform = known.find(c => c.action.kind === 'mine' && c.decision.exploring && !c.decision.uncertain)
+  assert.ok(uniform)
+  assert.equal(uniform.decision.attempts, 8)
+  assert.equal(uniform.decision.effects, 0)
+  const blank = newMemory(105)
+  const fresh = Array.from({length: 100}, () => choose(blank, placed))
+  assert.ok(fresh.every(c => !c.decision.uncertain))
+  delete replay.trials['mine sample']
+  const untried = Array.from({length: 150}, () => choose(replay, placed)).find(c => c.action.kind === 'mine')
+  assert.notDeepEqual(untried.inputs, uniform.inputs)
+  for (let i = 0; i < 60; i++) {
+    assert.equal(choose(m, {...placed, health: 4}).decision.uncertain, undefined)
+    assert.equal(choose(m, {...placed, contact: {source: 'heard', age: 0, offset: 135}}).decision.uncertain, undefined)
+    assert.equal(choose(m, {...placed, pos: [40, 2, 0]}).decision.uncertain, undefined)
+  }
+})
 
 test('a first experiment can pay off, a familiar reversible loop stops paying for the same change and gain', () => {
   const m = newMemory(4)

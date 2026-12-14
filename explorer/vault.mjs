@@ -69,7 +69,7 @@ function prediction(decision) {
   const {prediction: p, trained, exploring, focus} = decision
   const scope = focus === 'balanced' ? '' : ' · ' + focus + ' focus'
   const method = decision.testing && decision.choices === 1 ? 'Single available test' :
-    exploring ? 'Random exploration' : 'Model selection'
+    decision.uncertain ? 'Sampling by past results' : exploring ? 'Random exploration' : 'Model selection'
   return method + scope + ' · ' + trained + ' training examples' + (p
     ? ' · predicted return ' + p.value.toFixed(2) + ' · estimated effect ' + Math.round(p.effect * 100) + '%' +
       ' · estimated inventory gain ' + Math.round(p.gain * 100) + '%' : ' · untrained')

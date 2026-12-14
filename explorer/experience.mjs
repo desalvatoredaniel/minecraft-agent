@@ -5,6 +5,31 @@ const horizon = 64
 const position = value => Array.isArray(value) && value.length === 3 && value.every(Number.isSafeInteger)
 const here = (a, b) => a.every((n, i) => n === b[i])
 
+// Smoothed frequency from Pip’s own attempts since training began. One
+// pseudocount on each side starts every unknown action at the same value.
+export function effectRate(since) {
+  if (!Number.isSafeInteger(since?.attempts) || since.attempts < 1 ||
+      !Number.isSafeInteger(since.effects) || since.effects < 0 || since.effects > since.attempts) return .5
+  return (since.effects + 1) / (since.attempts + 2)
+}
+
+// Only the extra free draws triggered by staying in one place use this
+// distribution. Weight by the variance of the predicted binary outcome.
+// Averaging per verb keeps a large pool of targets from dominating a draw.
+export function sampleUncertain(pools, fraction) {
+  const candidates = []
+  let total = 0
+  for (const pool of pools) {
+    for (const option of pool) {
+      const p = option.rate
+      total += p * (1 - p) / pool.length
+      candidates.push({option, end: total})
+    }
+  }
+  const draw = fraction * total
+  return (candidates.find(c => draw < c.end) ?? candidates.at(-1)).option
+}
+
 function change(action) {
   const {kind, item, target} = action
   if (!position(target?.pos)) return

@@ -1,6 +1,6 @@
 import { createScene } from './scene.js'
 import { gameSound } from './audio.js'
-import { liveHud, respawnNotice, contactNotice } from './hud.js'
+import { liveHud, respawnNotice, contactNotice, choiceLabel } from './hud.js'
 
 const el = id => document.getElementById(id)
 const clean = text => text.replaceAll('_', ' ')
@@ -44,6 +44,8 @@ function outcome(step) {
   if (step.airChange) info.push('Air ' + step.air + '/20')
   if (step.recovered) info.push('Stable for ' + step.recovered + ' steps')
   if (step.survived) info.push('Survived night ' + step.survived)
+  if (step.feedback?.returnOf) info.push('Reversed step ' + step.feedback.returnOf)
+  if (step.feedback?.cost) info.push('Time cost ' + step.feedback.cost)
   if (step.goal?.outcome) info.push(step.goal.outcome)
   for (const kill of step.kills ?? []) info.push('Confirmed ' + clean(kill.name) + ' kill at step ' + kill.step)
   if (step.first?.length) info.push('First sighting of ' + clean(step.first.join(', ')))
@@ -62,6 +64,7 @@ el('inspect').onclick = () => {
       (step.goal.evidence ? ' based on step ' + step.goal.evidence : '') + '.' :
     d.testing && d.choices === 1 ? 'This was the only matching test for the current question.' :
     !d.trained ? 'The network has no experience, so all its initial scores are equal.' :
+    d.uncertain ? 'Pip sampled a trial using past results. It gave unfamiliar actions and mixed results more chances.' :
     d.exploring ? 'Pip tried a random action' + group + ' to gather evidence.' :
       'Pip chose the highest score' + group + (d.testing ? ' among the matching tests.' : '.')) +
     (d.adjusted && !d.safety ? ' Scores account for past injuries.' : '') +
@@ -111,8 +114,7 @@ function displayThought() {
   const decision = step?.decision
   el('inspect').hidden = !decision
   if (decision) {
-    el('method').textContent = decision.safety ? 'Recovering' : step.goal?.pursuit === 'pursue' ? 'Pursuing a goal' :
-      decision.testing && decision.choices === 1 ? 'Study trial' : decision.exploring ? 'Exploration' : 'Model pick'
+    el('method').textContent = step.goal?.pursuit === 'pursue' ? 'Pursuing a goal' : choiceLabel(decision)
     el('forecast').textContent = decision.prediction ? pct(decision.prediction.effect) + ' expected effect' : 'First trial'
   }
   art(el('verb'), step?.kind)
@@ -230,8 +232,8 @@ function report(next) {
     (q ? q.count + ' of ' + q.limit + ' trials   ·   ' + q.test :
     current?.result ? outcome(current.result) : current?.decision?.safety ? 'Experiment paused to recover' :
       current?.decision?.encounter ? 'Pausing to check my surroundings' :
-      current?.decision?.researching ? 'Exploring while I choose a question' :
-      current ? 'Exploring freely' : state.conclusion?.findings || '')
+      current?.decision?.researching ? 'Choosing a question  ·  ' + choiceLabel(current.decision) :
+      current ? 'Exploring freely  ·  ' + choiceLabel(current.decision) : state.conclusion?.findings || '')
   el('finding').hidden = !state.conclusion
   if (state.conclusion) {
     el('findingQuestion').textContent = state.conclusion.question

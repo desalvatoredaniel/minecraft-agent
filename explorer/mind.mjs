@@ -3,7 +3,7 @@ import { matches, recordStudy, studyBadge } from './science.mjs'
 import { assess, noteSafety, warning, recoveryOptions, safetyQuestion } from './survival.mjs'
 import { awardSurvival } from './adventure.mjs'
 import { attention } from './perception.mjs'
-import { previousChange, feedback } from './experience.mjs'
+import { previousChange, feedback, effectRate, sampleUncertain } from './experience.mjs'
 import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
 
 export const newMemory = (seed = undefined) => ({
@@ -168,7 +168,7 @@ function candidates(view, memory, last, study, plan) {
   return {all: pools(groups), tests: pools(experiments), aimed: pools(goals)}
 }
 
-function features(model, view, recent, near, visited, {action, key, priorEdit}) {
+function features(model, view, recent, near, visited, {action, key, priorEdit, rate}) {
   const {kind, target, grid, item, degrees} = action
   const last = recent.at(-1)
   const symbol = name => model.seen.indexOf(name)
@@ -190,6 +190,8 @@ function features(model, view, recent, near, visited, {action, key, priorEdit}) 
   if (last?.damage || view.damage) common.push('hurt')
   if (last?.result === 'death') common.push('respawn')
   const labels = [kind + '/scene=' + context(view) + '/' + near]
+  // The empirical effect rate is an input, never a forced value or veto.
+  if (rate !== .5) labels.push('pastEffects=' + Math.round(rate * 4))
   if (priorEdit) labels.push('revisit')
   if (travel(kind) || kind === 'turn') labels.push('visited=' + visited(degrees || 0))
   if (degrees) labels.push('rotation=' + degrees)
@@ -241,7 +243,8 @@ function explain(action, decision) {
   }[kind]
   const {trained, exploring, near, attempts, effects, example} = decision
   const why = decision.testing && decision.choices === 1 ? 'This is the available test for my question.' : !trained ? 'First try with a blank model.' : exploring
-    ? near ? 'I’ve stayed close to one spot. I’m sampling an action.' : 'I’m sampling an action to learn from it.'
+    ? decision.uncertain ? 'I’ve stayed near one spot. I’m giving unfamiliar tests and mixed results more chances.' :
+      near ? 'I’ve stayed close to one spot. I’m sampling an action.' : 'I’m sampling an action to learn from it.'
     : decision.adjusted ? 'I chose the best score after accounting for previous injuries.' : 'My model predicted the most progress for this choice.'
   const evidence = attempts ? effect + ' on ' + effects + ' of ' + attempts + ' earlier tries.' : 'No previous training examples for this experiment.'
   const recall = example ? ' At step ' + example.step + ' my inventory changed by ' + example.changes.join(', ') + '.' : ''
@@ -306,6 +309,7 @@ export function choose(memory, view, focus = 'balanced') {
   }
   for (const option of pools.flat()) {
     option.priorEdit = previousChange(memory, option.action)
+    option.rate = effectRate(memory.trials[option.key]?.since)
     option.inputs = features(model, view, recent, near, visited, option)
     option.prediction = predict(weights, option.inputs)
     option.evidence = assess(memory, view, option.action, alert)
@@ -314,12 +318,16 @@ export function choose(memory, view, focus = 'balanced') {
     const protection = follow ? hazard(memory, view, option.action.kind, plan) : 0
     option.score = (alert ? .35 : 1) * option.prediction.value + help - risk + investigate - protection
   }
-  // Random exploration samples verbs uniformly, then targets. Under an
-  // alarm, keep exploring possible escapes, with less random variation.
-  const epsilon = alert ? .12 : encounter ? .2 : near ? .65 : .16 + .55 / Math.sqrt(1 + model.trained / 8)
-  const exploring = !model.trained || random(model) < epsilon
+  // Keep the baseline uniform draw. Only repurpose the extra draws when
+  // stationary and exploring freely. Never redirect a study or an alarm.
+  const baseline = .16 + .55 / Math.sqrt(1 + model.trained / 8)
+  const epsilon = alert ? .12 : encounter ? .2 : near ? .65 : baseline
+  const roll = model.trained ? random(model) : 0
+  const exploring = roll < epsilon
+  const uncertain = exploring && near && roll >= baseline && !alert && !encounter && !testing &&
+    !study && !follow && focus === 'balanced' && pools === all
   const ranked = pools.flat().sort((a, b) => b.score - a.score)
-  const best = exploring ? pick(model, pick(model, pools)) : ranked[0]
+  const best = uncertain ? sampleUncertain(pools, random(model)) : exploring ? pick(model, pick(model, pools)) : ranked[0]
   const trial = memory.trials[best.key]
   const example = trial?.example
   const alternatives = []
@@ -337,6 +345,7 @@ export function choose(memory, view, focus = 'balanced') {
     prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
   }
   if (best.priorEdit) decision.priorEdit = best.priorEdit
+  if (uncertain) decision.uncertain = true
   if (view.contact) {
     decision.contact = view.contact
     decision.encounter = encounter

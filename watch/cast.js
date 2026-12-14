@@ -1,7 +1,7 @@
 // Dedicated encoder source. Only the spectator scene and synthesized game
 // audio enter this stream. There is no microphone, webcam or desktop capture.
 import { createScene } from './scene.js'
-import { drawHud, loadIcons, respawnNotice, sunriseNotice, contactNotice } from './hud.js'
+import { drawHud, loadIcons, respawnNotice, sunriseNotice, contactNotice, choiceLabel } from './hud.js'
 import { makeTrack, synthesize } from './sounds.js'
 
 const W = 1280, H = 720
@@ -111,7 +111,7 @@ function overlay(now) {
     const action = {turn: 'Looking around', craft: 'Crafting', walk: 'Walking', jump: 'Jumping', swim: 'Swimming',
       mine: 'Mining', pickup: 'Collecting', place: 'Placing', use: 'Interacting', attack: 'Facing a creature'}[current.kind]
     const progress = pursuing ? '   /   Working toward my goal' :
-      q ? '   /   ' + q.count + ' of ' + q.limit + ' trials' : current.decision?.safety ? '   /   Recovering' : ''
+      q ? '   /   ' + q.count + ' of ' + q.limit + ' trials' : current.decision ? '   /   ' + choiceLabel(current.decision) : ''
     caption('Step ' + current.step + '   /   ' + action + progress, 55, top + 31, 16, '#bcefb6')
     lines.forEach((line, i) => caption(line, 55, top + 64 + i * 30, 23, '#fcfff8'))
   }

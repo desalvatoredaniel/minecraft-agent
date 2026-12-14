@@ -3,10 +3,20 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Vec3 } from 'vec3'
 import { creatureMarkers, follow, playerHud, snapshot, startWatch } from './watch.mjs'
-import { fillAt, respawnNotice, sunriseNotice } from '../watch/hud.js'
+import { choiceLabel, fillAt, respawnNotice, sunriseNotice } from '../watch/hud.js'
 import { newMemory, choose, learn } from './mind.mjs'
 
 const view = {pos: [0, 3, 0], inventory: {x: 1}, health: 20, wet: false, yaw: 90, blocks: [], drops: []}
+
+test('free exploration, goal-free model picks and interruptions have distinct viewer labels', () => {
+  assert.equal(choiceLabel({exploring: false}), 'Model pick')
+  assert.equal(choiceLabel({exploring: true}), 'Random trial')
+  assert.equal(choiceLabel({exploring: true, uncertain: true}), 'Testing uncertainty')
+  assert.equal(choiceLabel({testing: true, choices: 1, exploring: true}), 'Study trial')
+  assert.equal(choiceLabel({safety: {cause: 'hurt'}, exploring: true}), 'Recovering')
+  assert.equal(choiceLabel({encounter: true}), 'Checking surroundings')
+  assert.equal(choiceLabel(null), '')
+})
 
 test('respawn notice requires a current recorded death and clears on a restored connection', () => {
   const row = {step: 1825, day: 3, result: 'death', interrupted: true, pos: [3, 4, 6]}

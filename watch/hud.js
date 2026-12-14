@@ -4,6 +4,17 @@ const width = 900, height = 166
 
 const positive = n => Number.isSafeInteger(n) && n > 0
 
+// A free step can still be chosen by the trained model. Keep the action
+// selection method separate from whether a goal is currently active.
+export function choiceLabel(d) {
+  if (!d) return ''
+  if (d.safety) return 'Recovering'
+  if (d.encounter) return 'Checking surroundings'
+  if (d.testing && d.choices === 1) return 'Study trial'
+  if (d.uncertain) return 'Testing uncertainty'
+  return d.exploring ? 'Random trial' : 'Model pick'
+}
+
 // Positions are relative to Pip's gaze. The free camera can face elsewhere.
 export function contactNotice(c) {
   if (!Number.isFinite(c?.offset) || Math.abs(c.offset) > 180) return null

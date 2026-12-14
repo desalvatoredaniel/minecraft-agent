@@ -2,13 +2,16 @@
 // sets a control, writes memory, supplies facts, or decides whether a test worked.
 import { recallPattern } from './notebook.mjs'
 import { opportunities } from './layouts.mjs'
-import { context, finishMotion, keyOf, motionOpen, openQuestion, unfinished } from './inquiry.mjs'
+import { context, finishMotion, keyOf, motionOpen, openQuestion, priorTrial, unfinished } from './inquiry.mjs'
 
 const model = 'qwen3:8b'
 const endpoint = 'http://127.0.0.1:11434/api/chat'
 const movement = ['walk', 'jump', 'swim']
 const unique = values => [...new Set(values)]
-const count = (memory, key) => memory.trials[key]?.observed?.attempts ?? memory.trials[key]?.since?.attempts ?? 0
+const count = (memory, key) => {
+  const row = priorTrial(memory, key)
+  return row?.observed?.attempts ?? row?.since?.attempts ?? 0
+}
 const avg = rows => +(rows.reduce((s, row) => s + row.distance, 0) / rows.length).toFixed(2)
 const readable = label => label.replaceAll('_', ' ')
 

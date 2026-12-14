@@ -131,7 +131,7 @@ export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoa
     if (!menu.length) return false
     const requested = at, from = memory.steps
     const proposal = {version: memory.version, steps: from, model: {start: memory.model.start},
-      recent: memory.recent, trials: studyTrials(memory.trials), grids: memory.grids, lab: structuredClone(lab),
+      recent: memory.recent, trials: studyTrials(memory.trials, memory.pastTrials), grids: memory.grids, lab: structuredClone(lab),
       dayMemory: memory.dayMemory}
     busy = true
     prepare(proposal, view, signal, requested < restUntil ? noAdviser : undefined, menu).then(() => {

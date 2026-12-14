@@ -1,5 +1,7 @@
 // Build the captions from verified outcomes. Each scene keeps its journal
 // references, including the attempts behind a claimed success rate.
+import { unfinished } from './inquiry.mjs'
+import { movementFinding } from './mobility.mjs'
 const clean = s => s.replaceAll('_', ' ')
 const title = s => s.charAt(0).toUpperCase() + s.slice(1)
 const action = row => row.kind === 'craft' ? 'Crafting' :
@@ -78,12 +80,12 @@ export function story(events, day) {
   const starts = new Map(events.filter(r => r.type === 'begin').map(r => [r.data.step, r]))
   const rows = events.filter(r => r.type === 'end' && starts.has(r.data.step) && r.data.day === day).map(r => r.data)
   if (!rows.length) throw Error('No completed steps recorded for day ' + day)
-  const measured = rows.filter(r => !r.interrupted)
+  const measured = rows.filter(r => !r.interrupted && !r.unmeasured && !unfinished(r.result))
   const first = rows[0], last = rows.at(-1)
   const partial = first.tick > 100 || last.tick < 23800
   const newPlaces = measured.filter(r => r.newRegion)
   const discoveries = [...new Set(measured.flatMap(r => r.first))]
-  const breakthroughs = new Set(measured.filter(r => r.effect && r.decision?.attempts >= 2 && !r.decision?.effects).map(r => r.key))
+  const breakthroughs = new Set(measured.filter(r => r.effect && (r.decision?.observed ?? r.decision)?.attempts >= 2 && !r.decision?.effects).map(r => r.key))
   const recipes = new Set(measured.filter(r => r.kind === 'craft' && r.effect && !r.decision?.effects).map(r => r.key))
   const surprise = measured.reduce((n, r) => r.decision?.prediction ?
     Math.max(n, Math.abs(r.decision.prediction.effect - Number(r.effect))) : n, 0)
@@ -135,6 +137,13 @@ export function story(events, day) {
   const grid = measured.find(r => r.newGrid)
   const victory = measured.find(r => r.kills?.length)
   const dawn = measured.find(r => r.survived)
+  const moving = new Set(measured.filter(r => ['jump', 'walk', 'swim'].includes(r.kind)).map(r => r.step))
+  const transitions = measured.filter(r => {
+    const mark = movementFinding(r), ids = r.mobility?.evidence
+    return mark && Array.isArray(ids) && ids.length === mark.attempts && ids[0] === mark.from && ids.at(-1) === r.step &&
+      ids.every((id, i) => moving.has(id) && (!i || id > ids[i - 1]))
+  })
+  const movement = transitions.find(r => movementFinding(r).widened) ?? transitions[0]
   if (victory) {
     const kill = victory.kills[0]
     const hit = measured.find(r => r.step === kill.step) ?? victory
@@ -147,7 +156,13 @@ export function story(events, day) {
   else if (discovery) add(discovery, 'First sighting', 'I spotted ' + clean(discovery.first[0]) + '.',
     'I was at ' + discovery.pos.map(Math.floor).join(', ') + '.',
     'I spotted ' + clean(discovery.first[0]) + ' for the first time.')
-  else if (gain) add(gain, action(gain), 'My inventory changed.', clean(gain.changes.join(' · ')),
+  else if (movement) {
+    const {widened, span, moved, attempts} = movementFinding(movement)
+    const head = widened ? 'I could move farther again.' : 'My range of movement shrank.'
+    const evidence = moved + ' of ' + attempts + ' moves reached 0.6 blocks.'
+    add(movement, 'Getting around', head, evidence, head + ' My last six moves spanned ' + count(span, 'block') + '.',
+      [...movement.mobility.evidence])
+  } else if (gain) add(gain, action(gain), 'My inventory changed.', clean(gain.changes.join(' · ')),
     'I found ' + clean(gain.changes.find(s => s.startsWith('+')).replace(/^\+\d+ /, '')) + ' in my inventory.')
   else if (change) add(change, action(change), 'The surface changed.', 'I saw the result after digging.', 'Digging changed the surface in front of me.')
   const seen = new Set(scenes.map(s => s.step))

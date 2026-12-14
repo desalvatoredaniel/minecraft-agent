@@ -89,7 +89,7 @@ test('the vault is the next session’s input, with linked evidence and no old b
   assert.equal(resumed.model.trained, 2)
   assert.deepEqual(resumed.recent.at(-1).decision, expected.decision)
   assert.ok(resumed.model.weights !== saved.model.weights)
-  assert.match(read('Learning'), /2 measured outcomes/)
+  assert.match(read('Learning'), /2 training examples/)
   assert.match(read('Journal/Journal 00001'), /## Step 1[\s\S]*## Step 2/)
   assert.ok(read('Discoveries').includes('[[Journal 00001#Step 1\\|step 1]]'))
   assert.doesNotMatch(read('Memory'), /boat/)

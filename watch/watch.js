@@ -1,6 +1,6 @@
 import { createScene } from './scene.js'
 import { gameSound } from './audio.js'
-import { liveHud, respawnNotice, contactNotice, choiceLabel, thoughtLine } from './hud.js'
+import { liveHud, respawnNotice, contactNotice, choiceLabel, thoughtLine, movementLine, movementChange } from './hud.js'
 
 const el = id => document.getElementById(id)
 const clean = text => text.replaceAll('_', ' ')
@@ -44,6 +44,8 @@ function outcome(step) {
   if (step.airChange) info.push('Air ' + step.air + '/20')
   if (step.recovered) info.push('Stable for ' + step.recovered + ' steps')
   if (step.survived) info.push('Survived night ' + step.survived)
+  if (step.mobility) info.push(movementChange(step.mobility))
+  if (step.stopCause) info.push('Stopped by ' + step.stopCause)
   if (step.feedback?.returnOf) info.push('Reversed step ' + step.feedback.returnOf)
   if (step.feedback?.cost) info.push('Time cost ' + step.feedback.cost)
   if (step.goal?.outcome) info.push(step.goal.outcome)
@@ -81,6 +83,7 @@ el('inspect').onclick = () => {
   }))
   el('confidence').textContent = d.prediction ? 'Predicted a ' + pct(d.prediction.effect) + ' chance of the intended effect and a ' +
     pct(d.prediction.gain) + ' chance of gaining an item.' : ''
+  if (d.mobility) el('confidence').textContent += ' ' + movementLine(d.mobility)
   model.showModal()
 }
 model.onclick = event => { if (event.target === model) model.close() }
@@ -143,8 +146,9 @@ function displayThought() {
   el('question').textContent = working ? goal.note : lead || (step ? actionName(step) : 'Waiting for a decision')
   const guess = study?.expect == null ? '' : (study.expect ? 'I think ' : 'I doubt ') +
     study.prediction.replace(/^(The|An|At) /, s => s.toLowerCase()) + '. '
-  const evidence = study && decision ? ((decision.matching ?? decision.testing) ? '' : 'Exploring beyond this test. ') + (decision.attempts
-    ? 'This action had an effect on ' + decision.effects + ' of ' + decision.attempts + ' tries.' : 'This action is new to me.') : ''
+  const past = decision?.observed ?? decision
+  const evidence = study && decision ? ((decision.matching ?? decision.testing) ? '' : 'Exploring beyond this test. ') + (past.attempts
+    ? 'This action had an effect on ' + past.effects + ' of ' + past.attempts + ' tries.' : 'I have no completed trials for this action.') : ''
   el('reason').textContent = working && goal.hits ? 'I saw this on ' + goal.hits + ' of ' + goal.attempts +
     ' changes to this surface. Last seen at step ' + goal.evidence + '.' :
     working && goal.evidence ? 'I observed this at step ' + goal.evidence + '.' :
@@ -228,7 +232,7 @@ function report(next) {
   const goal = current?.goal
   el('castLabel').textContent = current ? (current.decision?.safety ? 'Recovering' : 'Step ' + current.step) + '   /   ' + actionName(current) :
     state.conclusion ? 'What I observed' : state.status
-  el('castQuestion').textContent = thoughtLine(current) || state.conclusion?.question || state.status
+  el('castQuestion').textContent = movementChange(current?.result?.mobility) || thoughtLine(current) || state.conclusion?.question || state.status
   el('castResult').textContent = goal?.outcome || (goal?.pursuit === 'pursue' && goal.note) ||
     (q ? q.count + ' of ' + q.limit + ' trials   ·   ' + q.test :
     current?.result ? outcome(current.result) : current?.decision?.safety ? 'Experiment paused to recover' :

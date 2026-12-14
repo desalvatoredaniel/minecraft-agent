@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { atomic, digest } from './journal-archive.mjs'
 import { briefLink, patterns, stepLink, sorter, reviewer, readable, quantity, measured } from './day-memory.mjs'
+import { movementChange } from '../watch/hud.js'
 
 const marker = '<!-- Pip memory v1 '
 const index = 'Memory index.json'
@@ -71,6 +72,8 @@ function shortText(memory) {
     quantity(book.deaths, 'death') + '.', '']
   const goal = memory.goals?.active
   if (goal) lines.push('**Current question** — ' + goal.question, '')
+  if (book.mobility?.last) lines.push('**Movement** · At ' + stepLink(book.mobility.last.step) + ' · ' +
+    movementChange(book.mobility.last) + ' See [[Learning]].', '')
   for (const lesson of book.lessons.slice(0, 3)) {
     if (lesson.step === follow?.finished) continue
     lines.push('- ' + lesson.question + ' ' + lesson.findings + ' ' + stepLink(lesson.step))

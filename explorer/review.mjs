@@ -6,6 +6,7 @@ import { rehearse } from './brain.mjs'
 import { canTest } from './mind.mjs'
 import { unfinished } from './inquiry.mjs'
 import { warning } from './survival.mjs'
+import { movementChange } from '../watch/hud.js'
 
 const readable = s => s.replaceAll('_', ' ')
 const verbs = ['walk', 'jump', 'turn', 'swim', 'mine', 'use', 'craft', 'place', 'pickup', 'attack', 'eat']
@@ -47,6 +48,14 @@ function collect(calendar, row, model = undefined) {
   book.kills += row.kills?.length ?? 0
   book.recoveries += Number(!!row.recovered)
   book.areas += Number(!!row.newRegion)
+  if (row.mobility && !row.interrupted && !row.unmeasured) {
+    const m = book.mobility ??= {mobile: 0, limited: 0}
+    const {step, span, moved, status, attempts} = row.mobility
+    if (status === 'mobile' || status === 'limited') {
+      m[status]++
+      m.last = {step, span, moved, status, attempts}
+    }
+  }
   if (row.survived === book.day) book.survived = true
   const damage = (row.damage ?? Math.max(0, -(row.health ?? 0))) + (row.beforeDamage ?? 0)
   book.damage = +(book.damage + damage).toFixed(2)
@@ -250,6 +259,11 @@ export function reviewText(book) {
     'I reached ' + count(book.areas, 'new area') + ' and finished ' + count(book.questions, 'experiment') + '. ' +
       count(book.surprises, 'result') + ' contradicted my prediction.', '']
   if (book.labels.length) lines.push('First sightings — ' + book.labels.map(readable).join(', ') + '.', '')
+  if (book.mobility?.last) {
+    const m = book.mobility
+    lines.push('My range of movement narrowed ' + count(m.limited, 'time') + ' and widened ' + count(m.mobile, 'time') +
+      '. Most recent change at ' + link(m.last.step) + '. ' + movementChange(m.last) + ' See [[Learning]].', '')
+  }
   for (const gain of book.gains) lines.push('- At ' + link(gain.step) + ' I tried ' + action(gain) + '. I observed “' + readable(gain.result) + '”.')
   const goals = book.goals
   if (goals) {

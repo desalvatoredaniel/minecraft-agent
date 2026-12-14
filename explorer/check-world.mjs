@@ -17,6 +17,7 @@ import { newMemory, choose, learn } from './mind.mjs'
 import { recordDay, sunrise } from './review.mjs'
 import { encode, train } from './brain.mjs'
 import { perform, sense } from './body.mjs'
+import { profile } from './mobility.mjs'
 import { attention, trackCreatures } from './perception.mjs'
 
 const home = path.resolve(import.meta.dirname, '../server')
@@ -278,6 +279,48 @@ try {
   fresh.close()
   send('kill @e[type=zombie]')
   console.log('PASS direct sight at fourteen blocks, last seen behind, full occlusion, six-block attention before reach')
+  // Isolated sensor calibration. The fixture changes the available space.
+  // The learner gets no obstacle location, route or command access.
+  send('fill 7 153 -25 11 153 23 stone')
+  send('fill 7 154 0 11 156 0 stone')
+  send('tp ObserverTest 9.5 154 20.5 180 0')
+  const wall = () => bot.blockAt(new Vec3(9, 155, 0))?.name
+  await fixture('movement lane', () => wall() === 'stone' &&
+    bot.entity.position.distanceTo(new Vec3(9.5, 154, 20.5)) < .1 && bot.entity.onGround)
+  await bot.look(0, 0, true)
+  const walker = newMemory(29)
+  const stride = async () => {
+    const before = sense(bot)
+    let choice
+    for (let n = 0; n < 500; n++) {
+      choice = choose(walker, before)
+      if (choice.action.kind === 'walk') break
+    }
+    assert.equal(choice.action.kind, 'walk')
+    const result = await perform(bot, choice.action)
+    await bot.waitForTicks(4)
+    const after = sense(bot)
+    assert.equal(after.grounded, true)
+    learn(walker, before, choice, result, after)
+  }
+  for (let n = 0; n < 6; n++) await stride()
+  assert.equal(walker.mobility.status, 'mobile')
+  assert.equal(walker.mobility.history.length, 0)
+  for (let n = 0; n < 16 && walker.mobility.status !== 'limited'; n++) await stride()
+  const loss = walker.mobility.history.at(-1)
+  assert.ok(loss?.status === 'limited' && loss.credits.some(c => c.delta < 0 && loss.step - c.step > 2))
+  const constrained = profile(sense(bot))
+  send('fill 7 154 0 11 156 0 air')
+  await fixture('movement lane opened', () => wall() === 'air')
+  assert.notDeepEqual(profile(sense(bot)), constrained)
+  for (let n = 0; n < 7 && walker.mobility.status !== 'mobile'; n++) await stride()
+  const recovery = walker.mobility.history.at(-1)
+  assert.ok(recovery?.status === 'mobile' && recovery.credits.some(c => c.delta > 0))
+  assert.equal(walker.mobility.history.length, 2)
+  assert.equal(walker.steps, walker.model.trained)
+  console.log('PASS real movement at a barrier and after the fixture opened it', {
+    lossSpan: loss.span, regainedSpan: recovery.span, attempts: walker.steps,
+    oldestAdjusted: loss.step - loss.credits[0].step})
   if (overnight) {
     // Set up before nightfall, then wait for every server clock update to
     // dawn. No further changes to the clock and no data from Pip's vault.

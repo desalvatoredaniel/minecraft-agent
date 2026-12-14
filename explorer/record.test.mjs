@@ -115,3 +115,23 @@ test('episodes show the chosen goal and only count measured outcomes toward the 
   assert.deepEqual(book.scenes.find(s => s.tag === 'My goal').sources, [1, 3])
   assert.equal(book.scenes.at(-1).headline, 'I reached 1 goal.')
 })
+
+test('a film cites six measured moves and cannot call a stopped dig a failed experiment', () => {
+  const events = []
+  for (let step = 1; step <= 8; step++) {
+    const pos = [step, 3, 1]
+    const kind = step === 2 ? 'mine' : 'walk'
+    const row = {step, day: 1, tick: step * 100, kind, key: kind + ' z', first: [], changes: [], pos,
+      result: step === 2 ? 'Digging stopped' : 'Held movement controls', effect: step !== 2, distance: 1}
+    if (step === 7) row.mobility = {step, from: 1, last: step, status: 'mobile', moved: 6,
+      attempts: 6, span: 7, evidence: [1, 3, 4, 5, 6, 7]}
+    events.push(frame(step * 1000, 'begin', {step, pos}), frame(step * 1000 + 500, 'end', row))
+  }
+  const film = story(events, 1)
+  const shot = film.scenes.find(s => s.tag === 'Getting around')
+  assert.deepEqual(shot.sources, [1, 3, 4, 5, 6, 7])
+  assert.match(shot.voice, /spanned 7 blocks/)
+  assert.ok(!film.scenes.some(s => s.tag === 'A failed experiment'))
+  events.find(e => e.data.mobility).data.mobility.evidence[1] = 2
+  assert.ok(!story(events, 1).scenes.some(s => s.tag === 'Getting around'))
+})

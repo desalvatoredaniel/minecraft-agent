@@ -88,11 +88,12 @@ export function predict(weights, inputs) {
   return {value, effect, gain}
 }
 
-function update(weights, sample) {
+function update(weights, sample, returnsOnly = false) {
   const {x, value, effect, gain} = sample
   const {hidden, out} = forward(weights, x)
   // Huber loss for return, binary cross-entropy for immediate outcomes.
-  const delta = [clamp(value - out[0]), sample.unmeasured ? 0 : .55 * (effect - out[1]), .55 * (gain - out[2])]
+  const delta = [clamp(value - out[0]), returnsOnly || sample.unmeasured ? 0 : .55 * (effect - out[1]),
+    returnsOnly ? 0 : .55 * (gain - out[2])]
   for (let j = 0; j < HIDDEN; j++) {
     let gradient = 0
     for (let k = 0; k < OUTPUTS; k++) {
@@ -130,6 +131,25 @@ export function train(model, inputs, outcome) {
 
 export function breakSequence(model) {
   if (model.replay.length) model.replay.at(-1).terminal = true
+}
+
+// Delayed mobility is evidence about return only. Do not resample the
+// effect or inventory labels, touch a previous life, or count new actions.
+export function adjustReturns(model, credits) {
+  const since = model.replay.findLastIndex(r => r.terminal || r.harm) + 1
+  const eligible = new Map(model.replay.slice(since).filter(r => !r.unmeasured).map(r => [r.step, r]))
+  const applied = []
+  const weights = unpack(model)
+  for (const {step, delta} of credits) {
+    const sample = eligible.get(step)
+    if (!sample || !Number.isSafeInteger(step) || step < model.start || !Number.isFinite(delta) || !delta) continue
+    sample.value += delta
+    update(weights, sample, true)
+    applied.push({step, delta})
+    eligible.delete(step)
+  }
+  if (applied.length) model.weights = pack(weights)
+  return applied
 }
 
 // A delayed, independently confirmed event updates its original action.

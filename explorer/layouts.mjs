@@ -1,6 +1,7 @@
 // The goal and study planners use exactly the layouts the body can try.
 // Generating a menu never consumes randomness from the action network.
 import { random } from './brain.mjs'
+import { priorTrial } from './inquiry.mjs'
 
 const pick = (model, all) => all[Math.floor(random(model) * all.length)]
 
@@ -71,7 +72,7 @@ export function layoutKey(grid) {
 }
 
 export function tried(memory, key) {
-  const trial = memory?.trials?.[key]
+  const trial = priorTrial(memory, key)
   return trial?.observed ? trial.observed.attempts > 0 : !!trial?.since
 }
 

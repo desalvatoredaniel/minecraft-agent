@@ -5,8 +5,9 @@ import { awardSurvival } from './adventure.mjs'
 import { attention } from './perception.mjs'
 import { previousChange, placementLabel, feedback, effectRate, recentEffort, sampleUncertain } from './experience.mjs'
 import { layouts, largeLayouts, layoutKey, tried } from './layouts.mjs'
-import { context, motionOpen, observeRun, observeMotion, openQuestion, unfinished } from './inquiry.mjs'
+import { context, motionOpen, observeRun, observeMotion, openQuestion, unfinished, priorTrial, logTrial, keepEvidence } from './inquiry.mjs'
 import { purpose, goalBadge, onCourse, hazard, advanceGoal } from './goals.mjs'
+import { spatialInputs, relativeTarget, noteMobility, breakMobility } from './mobility.mjs'
 
 export { layouts, largeLayouts }
 
@@ -114,14 +115,14 @@ function candidates(view, memory, last, study, plan) {
   return {all: pools(groups), tests: pools(experiments), aimed: pools(goals)}
 }
 
-function features(model, view, recent, near, visited, {action, key, priorEdit, rate, recentlyStopped}) {
+function features(model, view, recent, near, visited, space, {action, key, priorEdit, rate, recentlyStopped}) {
   const {kind, target, grid, item, degrees} = action
   const last = recent.at(-1)
   const symbol = name => model.seen.indexOf(name)
   const preceding = last ? last.kind + '/' + Number(!!last.effect) : 'start'
   const repeats = recent.filter(r => r.key === key).length
   const common = [context(view), 'near=' + near, 'after=' + preceding, 'repeats=' + Math.min(repeats, 2),
-    'visible=' + symbol(view.blocks[0]?.name), 'drops=' + !!view.drops.length]
+    'visible=' + symbol(view.blocks[0]?.name), 'drops=' + !!view.drops.length, ...space.inputs]
   if (view.health < 20) common.push('health=' + Math.floor(view.health / 4))
   if (view.tick >= 13000) common.push('night')
   if (view.creatures?.length) common.push('nearby=' + symbol(view.creatures[0].name), 'proximity=' + Math.floor(view.creatures[0].distance))
@@ -146,7 +147,7 @@ function features(model, view, recent, near, visited, {action, key, priorEdit, r
     const [x, y, z] = target.pos
     const a = view.yaw * Math.PI / 180
     const side = (x + .5 - view.pos[0]) * Math.cos(a) - (z + .5 - view.pos[2]) * Math.sin(a)
-    labels.push('target=' + symbol(target.name), 'height=' + (y - Math.floor(view.pos[1])),
+    labels.push('target=' + symbol(target.name), 'height=' + (y - Math.floor(view.pos[1])), 'relative=' + relativeTarget(view, target),
       'side=' + Math.sign(Math.round(side)), 'range=' + Math.floor(target.distance))
   }
   if (item) labels.push('item=' + symbol(item), 'pair=' + [symbol(item), symbol(target.name)])
@@ -219,6 +220,7 @@ export function choose(memory, view, focus = 'balanced') {
   const weights = unpack(model)
   observeLabels(model, view)
   const recent = memory.recent.filter(r => r.step >= model.start)
+  const space = spatialInputs(memory, view)
   const near = recent.length >= 6 && recent.slice(-6).every(r => !r.interrupted && displacement(r.pos, view.pos) < 1.6)
   function visited(degrees) {
     const [x, y, z] = view.pos
@@ -262,10 +264,10 @@ export function choose(memory, view, focus = 'balanced') {
   }
   for (const option of pools.flat()) {
     option.priorEdit = previousChange(memory, option.action)
-    const row = memory.trials[option.key]
+    const row = priorTrial(memory, option.key)
     option.recentlyStopped = memory.steps - row?.stoppedAt < 64
     option.rate = effectRate(row?.observed ?? row?.since)
-    option.inputs = features(model, view, recent, near, visited, option)
+    option.inputs = features(model, view, recent, near, visited, space, option)
     option.prediction = predict(weights, option.inputs)
     option.evidence = assess(memory, view, option.action, alert)
     const {risk, help} = option.evidence
@@ -283,7 +285,7 @@ export function choose(memory, view, focus = 'balanced') {
     !study && !follow && focus === 'balanced' && pools === all
   const ranked = pools.flat().sort((a, b) => b.score - a.score)
   const best = uncertain ? sampleUncertain(pools, random(model), memory) : exploring ? pick(model, pick(model, pools)) : ranked[0]
-  const trial = memory.trials[best.key]
+  const trial = priorTrial(memory, best.key)
   const example = trial?.example
   const alternatives = []
   for (const other of ranked) {
@@ -300,6 +302,7 @@ export function choose(memory, view, focus = 'balanced') {
     prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
   }
   if (best.priorEdit) decision.priorEdit = best.priorEdit
+  if (space.recent) decision.mobility = space.recent
   if (trial?.observed && trial.observed.attempts !== decision.attempts) decision.observed = {...trial.observed}
   if (trial?.response?.step >= model.start && trial.response.step <= memory.steps) decision.response = trial.response
   if (uncertain) {
@@ -324,12 +327,15 @@ export function choose(memory, view, focus = 'balanced') {
     study: studyBadge(study), reason}
 }
 
-function trim(entries, limit) {
+function trim(entries, limit, preserve = undefined) {
   const keys = Object.keys(entries)
   if (keys.length > limit) {
     const priority = row => Number(Boolean(row.yields || row.harm))
     keys.sort((a, b) => priority(entries[a]) - priority(entries[b]) || entries[a].last - entries[b].last)
-    for (const key of keys.slice(0, keys.length - limit)) delete entries[key]
+    for (const key of keys.slice(0, keys.length - limit)) {
+      preserve?.(key, entries[key])
+      delete entries[key]
+    }
   }
 }
 
@@ -342,11 +348,12 @@ export function learn(memory, before, choice, result, after, fatal = null) {
     health: undefined, damage: undefined, beforeDamage: undefined, recovered: undefined, review: undefined,
     target: choice.action.target?.pos, day: before.day, tick: before.tick}
   if (!after) {
+    breakMobility(memory)
     // A disconnect gives no evidence of success or failure. A death is observable.
     const entry = {...pending, result, interrupted: true, pos: before.pos, changes: [], effect: undefined, nearby: [],
       reward: undefined, newRegion: false}
     if (result === 'death') {
-      const stat = memory.trials[key] ??= {attempts: 0, effects: 0, harm: 0}
+      const stat = logTrial(memory, key)
       stat.attempts++
       stat.harm++
       const since = stat.since ??= {attempts: 0, effects: 0}
@@ -408,7 +415,7 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   else if (kind === 'attack') effect = ['Creature took a hit', 'Creature fell after contact'].includes(result)
   else effect = count(after.inventory, choice.action.target.name) > count(before.inventory, choice.action.target.name)
 
-  const stat = memory.trials[key] ??= {attempts: 0, effects: 0, harm: 0}
+  const stat = logTrial(memory, key)
   const unmeasured = unfinished(result)
   if (!unmeasured) observeRun(stat, effect, step)
   else {
@@ -460,12 +467,13 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   entry.reward = +reward.toFixed(3)
   train(model, choice.inputs, {reward, effect, gain: !!gains.length, harm, step, night: before.nightStarted, unmeasured})
   awardSurvival(memory, before, entry, after)
+  noteMobility(memory, before, entry, after)
   observeMotion(memory, before, entry)
   advanceGoal(memory, before, choice, entry, after)
   recordStudy(memory, before, choice, entry)
   memory.recent = [...memory.recent.slice(-7), entry]
   // Bounded working memory. Older field journal pages remain readable.
   trim(memory.places, 512)
-  trim(memory.trials, 1024)
+  trim(memory.trials, 1024, (key, row) => keepEvidence(memory, key, row))
   return entry
 }

@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { objective } from './goals.mjs'
+import { movementFinding } from './mobility.mjs'
 import { broadcastStatus } from './connection.mjs'
 import { diary } from './reflections.mjs'
 
@@ -59,7 +60,8 @@ function observation(c) {
   if (!Number.isFinite(c?.offset) || Math.abs(c.offset) > 180) return
   const where = Math.abs(c.offset) <= 22 ? 'ahead' : Math.abs(c.offset) >= 135 ? 'behind' : c.offset > 0 ? 'on the left' : 'on the right'
   if (c.source === 'heard' && integer(c.age) && c.age < 2) {
-    return {question: 'What made that sound?', topic: 'Listening', findings: 'Pip heard movement ' + where + '.'}
+    return {question: 'I heard movement ' + where + '.', topic: 'Listening', verdict: 'Measured',
+      findings: 'The sound gave Pip a direction. Its source is unknown.'}
   }
   if (!item(c.name)) return
   const name = clean(c.name)
@@ -81,7 +83,8 @@ function publicGoal(badge, step) {
   if (!safeQuestion(question)) return null
   const action = {use: 'Testing a response', craft: 'Repeating a layout', pickup: 'Collecting a material',
     mine: 'Looking for a material', place: 'Placing an item', search: 'Looking for an opportunity', mix: 'Trying new layouts',
-    transfer: 'Testing a layout in a new space', paused: 'Goal on hold', endure: 'Learning from past injuries'}
+    transfer: 'Testing a layout in a new space', paused: 'Goal on hold', endure: 'Learning from past injuries',
+    exhausted: 'No new layouts available'}
   if (!Object.hasOwn(action, badge.stage)) return null
   const status = badge.pursuit === 'explore' ? 'Exploring freely' : badge.pursuit === 'study' ? 'Running an experiment' :
     action[badge.stage]
@@ -90,31 +93,51 @@ function publicGoal(badge, step) {
   return {question, detail, start: badge.start}
 }
 
-const freeQuestions = {walk: 'How far can I walk here?', jump: 'Can I get farther by jumping?',
-  swim: 'Can I move through this or rise?', turn: 'Will I see a different kind of surface?',
-  mine: 'Can I change this surface?', use: 'What happens if I use this?',
-  pickup: 'Can I reach this item?', place: 'Can I leave this here?', craft: 'Does this arrangement produce anything?'}
+const outcomes = {
+  walk: ['I walked at least 0.6 blocks.', 'I walked less than 0.6 blocks.'],
+  jump: ['I jumped at least 0.6 blocks across.', 'I jumped less than 0.6 blocks across.'],
+  swim: ['I moved across or rose.', 'I saw little movement.'],
+  turn: ['A different surface came into view.', 'I saw the same kinds of surfaces.'],
+  mine: ['I saw the target change.', 'I saw no confirmed change to the target.'],
+  use: ['I saw a response.', 'I saw no response.'],
+  pickup: ['I collected the item.', 'I saw no matching pickup.'],
+  place: ['I saw the item I placed.', 'I could not confirm a placement.'],
+  craft: ['I made something.', 'That layout produced no item.']
+}
 
 // Free describes the absence of a directed task. Reconstruct the selection
 // method from flags, never from journal prose or a supplied label.
 function freeMethod(row) {
   const d = row.decision
   if (typeof d?.exploring !== 'boolean' || d.safety || d.encounter || d.testing || row.study ||
-      row.interrupted || (row.goal && row.goal.pursuit !== 'explore') || !Object.hasOwn(freeQuestions, row.kind)) return
+      row.interrupted || (row.goal && row.goal.pursuit !== 'explore') || !Object.hasOwn(outcomes, row.kind)) return
   return d.exploring ? d.uncertain === true ? 'weighted' : 'random' : 'model'
 }
 
 const validEdit = (prior, step) => integer(prior) && prior > 0 && prior < step && step - prior <= 64
 
 function freeThought(row, method) {
-  const {step, kind, decision: {attempts, effects, priorEdit}} = row
+  const {step, kind, decision: {priorEdit}} = row
+  const {attempts, effects} = row.decision.observed ?? row.decision
   const topic = {model: 'Model pick', random: 'Random trial', weighted: 'Testing uncertainty'}[method]
-  const question = ['mine', 'place'].includes(kind) && validEdit(priorEdit, step) ?
-    'What if I reverse my change from step ' + priorEdit.toLocaleString('en-US') + '?' : freeQuestions[kind]
-  const evidence = integer(attempts) && integer(effects) && effects <= attempts && attempts < step ?
-    attempts ? ' · Effect on ' + effects + ' of ' + attempts + ' earlier ' + (attempts === 1 ? 'try' : 'tries') :
+  let question = ['mine', 'place'].includes(kind) && validEdit(priorEdit, step) ?
+    'I tried to reverse my change from step ' + priorEdit.toLocaleString('en-US') + '.' :
+    typeof row.effect === 'boolean' ? outcomes[kind][row.effect ? 0 : 1] : activity[kind]
+  let evidence = integer(attempts) && integer(effects) && effects <= attempts && attempts < step ?
+    attempts ? ' · Effect on ' + effects.toLocaleString('en-US') + ' of ' + attempts.toLocaleString('en-US') +
+      ' earlier ' + (attempts === 1 ? 'try' : 'tries') :
       ' · No earlier trials on record' : ''
-  return {topic, question, findings: activity[kind] + ' · Step ' + step.toLocaleString('en-US') + evidence}
+  if (['walk', 'jump', 'swim'].includes(kind) && Number.isFinite(row.distance) && row.distance >= 0 && row.distance < 32) {
+    const d = +row.distance.toFixed(2)
+    question = d ? 'I moved ' + d + (d === 1 ? ' block' : ' blocks') + ' horizontally.' : 'I made no horizontal progress.'
+    const m = row.decision.mobility
+    if (m?.attempts === 6 && integer(m.last) && m.last < step && step - m.last <= 48 &&
+        Number.isFinite(m.span) && m.span >= 0 && m.span <= 100) {
+      const span = +m.span.toFixed(2)
+      evidence = ' · My previous six moves spanned ' + span + (span === 1 ? ' block.' : ' blocks.')
+    }
+  }
+  return {topic, question, verdict: 'Measured', findings: activity[kind] + ' · Step ' + step.toLocaleString('en-US') + evidence}
 }
 
 function freeRecord() {
@@ -264,6 +287,13 @@ export function newTimeline(onDawn = undefined) {
     if (row.newRegion && ++regions % 10 === 0) {
       add('explore', regions + ' new areas explored', 'Pip found another unfamiliar part of the world.')
     }
+    const movement = movementFinding(row)
+    if (movement) {
+      const {widened, moved, attempts, span} = movement
+      add('explore', widened ? 'Pip moved farther again' : 'Pip’s movement narrowed',
+        'Pip moved at least 0.6 blocks on ' + moved + ' of ' + attempts + ' tries. The farthest two positions were ' +
+        span + (span === 1 ? ' block apart.' : ' blocks apart.'))
+    }
     if (row.kind === 'use' && row.newGrid) add('craft', 'Found a larger grid', 'Pip opened an interface with nine input cells for the first time.')
     for (const label of Array.isArray(row.first) ? row.first : []) {
       if (!item(label) || seen.has(label)) continue
@@ -292,12 +322,15 @@ export function newTimeline(onDawn = undefined) {
         row.decision.safety.inspect ? 'I felt a push. What’s behind me?' :
         row.decision.safety.cause === 'death' ? 'Can I find a safer way through?' : 'Can I move without getting hurt?'
       thought = {question: message, topic: 'Recovery', findings: 'Pip is testing movements while its other experiments are on hold.'}
+    } else if (row.unmeasured) {
+      thought = {question: 'I stopped before I could measure the result.', topic: 'Interrupted', verdict: 'Inconclusive',
+        findings: activity[row.kind] + ' · Step ' + step.toLocaleString('en-US') + ' · No finding recorded'}
     } else if (sentence && integer(q.limit) && q.limit >= 1 && q.limit <= 12 && integer(q.count)) {
       thought = {question: sentence, topic: topics[q.family],
         count: Math.min(q.limit, q.count + Number(!!(row.decision?.matching ?? row.decision?.testing))), limit: q.limit}
     } else if (method) thought = freeThought(row, method)
     const end = row.conclusion
-    if (end && sentence && verdicts.has(end.verdict) && found(end.findings)) {
+    if (!row.unmeasured && end && sentence && verdicts.has(end.verdict) && found(end.findings)) {
       thought = null
       if (end.verdict === 'Inconclusive') return
       trials++

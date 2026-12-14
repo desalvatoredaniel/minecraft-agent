@@ -95,6 +95,7 @@ export function sense(bot) {
   return {
     pos: coords(position), yaw: rounded((yaw / rad % 360 + 360) % 360) % 360,
     health: bot.health, wet: Boolean(isInWater), inventory,
+    ...(typeof bot.entity.onGround === 'boolean' ? {grounded: bot.entity.onGround} : {}),
     blocks: visibleBlocks(bot, eyes), drops: visibleDrops(bot, eyes),
     ...(encounters.length ? {creatures: encounters} : {})
   }

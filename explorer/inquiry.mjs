@@ -9,7 +9,38 @@ function run(trial) {
   return Number.isInteger(trial?.run) ? trial.run : 0
 }
 
-export const settled = (memory, key) => Math.abs(run(memory.trials?.[key])) >= agreement
+// The working table keeps rich examples for 1,024 keys. When one leaves,
+// retain only its measured counts and run, so forgetting the full example
+// cannot immediately make a familiar experiment look new.
+const pastLimit = 4096
+const knownKey = key => typeof key === 'string' && key.length <= 600 &&
+  /^(?:walk|jump|swim|turn|mine|use|place|pickup|craft|attack) [a-z0-9 _·°,.[\]-]+$/.test(key)
+
+export function priorTrial(memory, key) {
+  const current = memory?.trials?.[key]
+  if (current) return current
+  const row = memory?.pastTrials?.[key]
+  if (!Array.isArray(row)) return
+  const [last, attempts, effects, run, changedAt] = row
+  return {last, attempts, effects, run, changedAt, harm: 0, since: {attempts, effects}, observed: {last, attempts, effects}}
+}
+
+export function logTrial(memory, key) {
+  const trial = memory.trials[key] ??= priorTrial(memory, key) ?? {attempts: 0, effects: 0, harm: 0}
+  if (memory.pastTrials) delete memory.pastTrials[key]
+  return trial
+}
+
+export function keepEvidence(memory, key, trial) {
+  if (!trial.observed?.attempts || !knownKey(key)) return
+  const past = memory.pastTrials ??= {}
+  const {last, attempts, effects} = trial.observed
+  past[key] = [last, attempts, effects, run(trial), trial.changedAt ?? 0]
+  const keys = Object.keys(past)
+  if (keys.length > pastLimit) delete past[keys.reduce((a, b) => past[a][0] < past[b][0] ? a : b)]
+}
+
+export const settled = (memory, key) => Math.abs(run(priorTrial(memory, key))) >= agreement
 export const unfinished = result => /^(?:Digging stopped|Layout stopped|Use stopped|skipped:|No room to empty|Could not |Item no longer|Grid no longer|Drop no longer|Target no longer|Creature out of reach)/.test(result)
 
 // Bootstrap only from completed events for this checkpoint. Historical
@@ -26,7 +57,7 @@ export function earlierRuns(memory, rows) {
     last = row.step
     const stopped = row.interrupted || row.unmeasured || unfinished(row.result)
     if (stopped) invalid.add(row.step)
-    if (!Object.hasOwn(memory.trials, row.key)) continue
+    if (!Object.hasOwn(memory.trials, row.key) && !knownKey(row.key)) continue
     const trial = counts.get(row.key) ?? {observed: {attempts: 0, effects: 0}}
     if (typeof row.effect === 'boolean' && !stopped) observeRun(trial, row.effect, row.step)
     if (stopped && !row.interrupted) trial.stoppedAt = row.step
@@ -37,7 +68,10 @@ export function earlierRuns(memory, rows) {
 
 export function applyRuns(memory, prior) {
   if (memory.inquiryEdition || !prior) return
-  for (const [key, row] of prior.counts) Object.assign(memory.trials[key], row)
+  for (const [key, row] of prior.counts) {
+    if (Object.hasOwn(memory.trials, key)) Object.assign(memory.trials[key], row)
+    else keepEvidence(memory, key, row)
+  }
   const calendar = memory.calendar
   if (calendar) {
     const valid = c => !prior.invalid.has(c.origin)
@@ -87,16 +121,18 @@ export function openQuestion(memory, key) {
   if (settled(memory, key)) return false
   const last = memory.lab?.history?.findLast(q => keyOf(q) === key && q.finished)
   if (!last) return true
-  const trial = memory.trials?.[key]
+  const trial = priorTrial(memory, key)
   return trial?.changedAt > last.finished ||
     (memory.steps - last.finished >= recentGap && (last.verdict === 'Inconclusive' || trial?.observed?.last > last.finished))
 }
 
 // Raw attempts are still useful for time and safety. Only give an adviser
 // counts supported by completed observations, including on the upgrade day.
-export function studyTrials(trials) {
-  return Object.fromEntries(Object.entries(trials).map(([key, t]) => [key, t.observed ?
+export function studyTrials(trials, pastTrials = undefined) {
+  const rows = Object.fromEntries(Object.entries(trials).map(([key, t]) => [key, t.observed ?
     {...t, ...t.observed, since: t.observed, last: t.observed.last} : t]))
+  for (const key of Object.keys(pastTrials ?? {})) rows[key] ??= priorTrial({pastTrials}, key)
+  return rows
 }
 
 // Use the same coarse environmental distinction as the action model.

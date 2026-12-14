@@ -3,7 +3,7 @@ import path from 'node:path'
 import { newMemory } from './mind.mjs'
 import { unpack } from './brain.mjs'
 import { recordDay, reviewFile, reviewText } from './review.mjs'
-import { contactNotice } from '../watch/hud.js'
+import { contactNotice, movementLine, movementChange } from '../watch/hud.js'
 import { notebook } from './notebook.mjs'
 import { agreement, applyRuns, settled } from './inquiry.mjs'
 
@@ -54,6 +54,7 @@ function outcome(entry) {
   if (entry.unmeasured) change.push('inconclusive' + (entry.stopCause ? ' · stopped by ' + entry.stopCause : ''))
   if (entry.airChange) change.push('air ' + entry.air + '/20')
   if (entry.recovered) change.push(entry.recovered + ' stable steps, resuming exploration')
+  if (entry.mobility) change.push(movementChange(entry.mobility) + ' See [[Learning]].')
   if (entry.kills?.length) change.push(...entry.kills.map(k => 'confirmed ' + k.name + ' kill, +' + k.bonus + ' to ' + link(k.step)))
   if (entry.survived) change.push('survived night ' + entry.survived + ', +' + entry.nightBonus + ' across ' + entry.nightSteps.length + ' earlier actions')
   if (entry.rise) change.push('vertical change ' + entry.rise)
@@ -118,8 +119,8 @@ function learning(memory) {
   const rows = ['# Learning', '', '[[Thinking]] · [[Discoveries]] · [[Intention]]', '',
     'Pip started with random hidden weights and a neutral output at ' + link(model.start) + '. ' +
     'Earlier journal steps used scoring rules and did not train this network.', '',
-    '**' + model.trained + ' measured outcomes** · ' + model.replay.length + ' saved examples for practice', '',
-    'The network learns progress over three actions. Injury and death also affect up to eight earlier decisions. [[Survival]] records danger and recovery. Pip can explore freely during a [[Questions|study]].', '',
+    '**' + model.trained + ' training examples** · ' + model.replay.length + ' saved examples for practice', '',
+    'Ordinary returns cover three actions. Injury and death also affect up to eight earlier decisions. [[Survival]] records danger and recovery. Pip can explore freely during a [[Questions|study]].', '',
     'Percentages are predictions made before acting. An effect is a measured change specific to that action. The immediate reward is only the first part of the predicted return.', '',
     '| Step | Action | Selection | Expected effect | Actual effect | Reward |',
     '| --- | --- | --- | ---: | --- | ---: |']
@@ -129,6 +130,16 @@ function learning(memory) {
     rows.push('| ' + tableLink(entry.step) + ' | ' + entry.key + ' | ' + (d.exploring ? 'Explore' : 'Model') +
       ' | ' + (d.prediction ? Math.round(d.prediction.effect * 100) + '%' : '—') +
       ' | ' + (entry.interrupted || entry.unmeasured ? entry.result : entry.effect ? 'Yes' : 'No') + ' | ' + (entry.reward ?? '—') + ' |')
+  }
+  if (memory.mobility) {
+    rows.push('', '## Changes in movement', '',
+      'I compare six movement attempts. When my range narrows or grows again, I revisit up to eight observed changes within 48 decisions. These associations can be coincidental. The original rewards above stay unchanged.', '')
+    for (const m of [...memory.mobility.history].reverse()) {
+      const changes = m.credits.map(c => link(c.step) + ' ' + (c.delta > 0 ? '+' : '') + c.delta)
+      rows.push('- ' + link(m.step) + ' · ' + movementChange(m) + ' ' +
+        (changes.length ? 'Later adjustments to ' + changes.join(', ') + '.' : 'No additional adjustment.'))
+    }
+    if (!memory.mobility.history.length) rows.push('No confirmed transition yet.')
   }
   return rows.join('\n') + '\n'
 }
@@ -321,6 +332,9 @@ export function openVault(root, recall = undefined, daily = false) {
     if (choice?.decision?.researching) lines.push('I am exploring freely while the next question takes shape.', '')
     const notice = contactNotice(view?.contact)
     if (notice) lines.push('**Awareness** ' + notice, '')
+    const movement = choice?.decision?.mobility
+    if (movement) lines.push('**Movement** ' + movementLine(movement) +
+      ' From ' + link(movement.from) + ' through ' + link(movement.last) + '. See [[Learning]].', '')
     if (choice) lines.push(choice.decision?.safety ? '## Recovering' : choice.decision?.encounter ? '## Nearby movement' :
       choice.study || choice.goal?.pursuit === 'pursue' ? '## Next experiment' : '## Free exploration',
       '', '**' + label(choice) + '**', '', prediction(choice.decision), '', choice.reason, '')

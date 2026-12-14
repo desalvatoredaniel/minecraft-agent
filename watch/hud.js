@@ -25,6 +25,18 @@ export function thoughtLine(step) {
   return boundary < 0 ? reason : reason.slice(0, boundary + 1)
 }
 
+export function movementLine(m) {
+  if (!m) return ''
+  return 'I moved at least 0.6 blocks on ' + m.moved + ' of ' + m.attempts + (m.attempts === 1 ? ' try.' : ' tries.') +
+    ' The farthest two positions were ' + m.span + (m.span === 1 ? ' block apart.' : ' blocks apart.')
+}
+
+export function movementChange(m) {
+  if (!m) return ''
+  return (m.status === 'mobile' ? 'I can move farther again.' : 'My movement has narrowed.') +
+    ' My last ' + m.attempts + ' moves spanned ' + m.span + (m.span === 1 ? ' block.' : ' blocks.')
+}
+
 // Positions are relative to Pip's gaze. The free camera can face elsewhere.
 export function contactNotice(c) {
   if (!Number.isFinite(c?.offset) || Math.abs(c.offset) > 180) return null

@@ -41,6 +41,40 @@ test('a free choice shows its actual selection method and measured record withou
   assert.doesNotMatch(JSON.stringify([picked, trial, weighted]), /private|inventory|reason/)
 })
 
+test('free observations use completed evidence and a stopped experiment cannot become a public finding', () => {
+  const t = newTimeline()
+  const decision = {exploring: false, attempts: 13, effects: 4, observed: {attempts: 5, effects: 4}}
+  t.append(21, {...base, step: 21, effect: true, decision})
+  assert.match(t.summary().thought.question, /walked at least 0.6/)
+  assert.doesNotMatch(t.summary().thought.question, /\?/)
+  assert.match(t.summary().thought.findings, /4 of 5 earlier tries/)
+  t.append(22, {...base, step: 22, kind: 'jump', distance: .38, effect: false,
+    decision: {...decision, mobility: {last: 21, span: 1.47, attempts: 6, pos: [99, 55, 11]}}})
+  assert.match(t.summary().thought.question, /0.38 blocks horizontally/)
+  assert.match(t.summary().thought.findings, /previous six moves spanned 1.47 blocks/)
+  assert.doesNotMatch(JSON.stringify(t.summary().thought), /pos|99,55/)
+  t.append(23, {...base, step: 23, kind: 'mine', decision: {...decision, matching: true}, unmeasured: true,
+    result: 'Digging stopped', stopCause: 'private', study: {family: 'surface', question: 'Did it work?', count: 1, limit: 2},
+    conclusion: {verdict: 'Measured', findings: 'The target changed on 0 of 2 attempts.'}})
+  assert.equal(t.summary().counts.experiments, 0)
+  assert.equal(t.summary().thought.topic, 'Interrupted')
+  assert.doesNotMatch(JSON.stringify(t.summary().thought), /private|0 of 2|13/)
+})
+
+test('only the measured span of a mobility transition is public, with no raw trace, credits or actor data', () => {
+  const t = newTimeline()
+  const movement = {moved: 1, attempts: 6, status: 'limited', span: 1.75, from: 4, last: 17, step: 17,
+    credits: [{step: 11, delta: -.17}], evidence: [4, 5, 7, 12, 15, 17], note: 'private'}
+  t.append(17, {...base, step: 17, mobility: movement})
+  t.append(18, {...base, step: 18, mobility: {...movement, last: 18, step: 18, span: -1}})
+  t.append(19, {...base, step: 19, mobility: {...movement, last: 19, step: 19, moved: 5}})
+  const events = t.days.get(1).filter(e => e.type === 'explore')
+  assert.equal(events.length, 1)
+  assert.match(events[0].name, /movement narrowed/)
+  assert.match(events[0].detail, /1 of 6 tries.*1.75 blocks apart/)
+  assert.doesNotMatch(JSON.stringify(events), /credit|private|delta|evidence|pos":|100,50/)
+})
+
 test('only free decisions count in a daily breakdown, including a day with no mining', () => {
   const t = newTimeline()
   let step = 100

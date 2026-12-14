@@ -1,7 +1,7 @@
 // Dedicated encoder source. Only the spectator scene and synthesized game
 // audio enter this stream. There is no microphone, webcam or desktop capture.
 import { createScene } from './scene.js'
-import { drawHud, loadIcons, respawnNotice, sunriseNotice, contactNotice, choiceLabel, thoughtLine } from './hud.js'
+import { drawHud, loadIcons, respawnNotice, sunriseNotice, contactNotice, choiceLabel, thoughtLine, movementChange } from './hud.js'
 import { makeTrack, synthesize } from './sounds.js'
 
 const W = 1280, H = 720
@@ -96,7 +96,7 @@ function overlay(now) {
   }
   const q = current?.study
   const pursuing = current?.goal?.pursuit === 'pursue'
-  const text = thoughtLine(current)
+  const text = movementChange(current?.result?.mobility) || thoughtLine(current)
   if (current && text) {
     const lines = ['']
     pen.font = '650 23px system-ui, sans-serif'

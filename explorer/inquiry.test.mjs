@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { encode, predict, unpack } from './brain.mjs'
 import { agreement, earlierRuns, applyRuns, openQuestion, observeRun, observeMotion, finishMotion,
-  context, settled, studyTrials } from './inquiry.mjs'
+  context, priorTrial, keepEvidence, settled, studyTrials } from './inquiry.mjs'
 import { newMemory, choose, learn, canTest } from './mind.mjs'
 import { questions, beginStudy } from './science.mjs'
 import { previousGoals, purpose } from './goals.mjs'
@@ -170,6 +170,32 @@ test('out of layouts means no invented project or empty study until a new option
   assert.ok(opportunities(u, {z: 1, x: 1}, 2).has('z'))
   u.grids = {z: {side: 3}}
   assert.equal(questions(u, v).find(q => q.family === 'combine').side, 3)
+})
+
+test('a settled key and a tested layout survive eviction from the working table and a later result reopens the key', () => {
+  const m = newMemory(38)
+  const key = 'use z'
+  const layout = layoutKey(['x', null, null, null])
+  m.steps = 1025
+  m.trials[key] = {last: 1, run: -6, observed: {last: 1, attempts: 6, effects: 0}}
+  for (let i = 1; i < 1024; i++) m.trials['use z' + i] = {last: i + 1}
+  applyRuns(m, earlierRuns(m, [{key: layout, kind: 'craft', step: 20, effect: false, result: 'no output'}]))
+  learn(m, view, act('mine'), 'Target changed in view', empty)
+  assert.equal(Object.keys(m.trials).length, 1024)
+  assert.equal(m.trials[key], undefined)
+  assert.equal(settled(m, key), true)
+  const reloaded = JSON.parse(JSON.stringify(m))
+  assert.equal(opportunities(reloaded, {x: 1}, 2).size, 0)
+  assert.equal(studyTrials(reloaded.trials, reloaded.pastTrials)[key].attempts, 6)
+  learn(reloaded, view, act('use'), 'An interface opened', view)
+  assert.equal(priorTrial(reloaded, key).observed.attempts, 7)
+  assert.equal(reloaded.pastTrials[key], undefined)
+  assert.ok(openQuestion(reloaded, key))
+  const past = {}
+  for (let i = 1; i <= 4096; i++) past['use m' + i] = [i, 1, 0, -1, 0]
+  keepEvidence({pastTrials: past}, 'use m4097', {observed: {attempts: 1, effects: 0, last: 4097}})
+  assert.equal(Object.keys(past).length, 4096)
+  assert.equal(past['use m1'], undefined)
 })
 
 test('a stopped layout is still available, a tested one cannot consume another discovery slot', () => {

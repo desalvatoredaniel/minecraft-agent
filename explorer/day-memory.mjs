@@ -180,19 +180,31 @@ export const stepLink = step => '[[Journal ' + String(Math.ceil(step / 100)).pad
   '#Step ' + step + '|step ' + step + ']]'
 export const briefLink = day => '[[Briefs/' + dayName(day) + '|Day ' + day + ']]'
 export const readable = key => key.replaceAll('_', ' ').replaceAll('[', '(').replaceAll(']', ')')
-const measured = r => r.effects + ' of ' + r.attempts + ' attempts had an effect'
+export const quantity = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's')
+// These labels describe the measured effect in learn(). They belong in
+// the human-facing notes only. Older placement records can include other
+// changes at the point of contact, so use the broader description there.
+const outcomes = {
+  walk: 'covered at least 0.6 blocks horizontally', jump: 'covered at least 0.6 blocks horizontally',
+  swim: 'covered at least 0.6 blocks horizontally or rose more than 0.4 blocks',
+  turn: 'brought a different kind of surface into view', mine: 'changed the target in view',
+  use: 'produced a visible response', place: 'registered a response where I tried to place the item',
+  pickup: 'increased my count of the same item', craft: 'produced an item', attack: 'registered a hit'
+}
+export const measured = r => r.effects + ' of ' + quantity(r.attempts, 'attempt') + ' ' +
+  (outcomes[verb(r.key)] ?? 'had an effect')
 const examples = r => [r.hit && 'Effect at ' + stepLink(r.hit), r.miss && 'No effect at ' + stepLink(r.miss)].filter(Boolean).join('. ')
 
 export function dailyText(summary, selection, history, retrospective) {
   const rows = selection.keys.map(k => summary.groups.find(r => r.key === k)).filter(Boolean)
   const lines = ['# Day ' + summary.day + ' · Memory review', '', '[[Short-term memory]] · [[Long-term memory]] · [[Thinking]]', '',
     (retrospective ? 'Reconstructed from recorded play' : 'Reviewed at sunrise') + (summary.partial ? ' · Partial day' : '') + '.',
-    '', summary.total + ' attempts · ' + summary.interrupted + ' interrupted · ' + summary.deaths + ' deaths · ' +
-    summary.experiments + ' completed experiments · ' + summary.surprises + ' contradicted predictions.', '']
+    '', quantity(summary.total, 'attempt') + ' · ' + summary.interrupted + ' interrupted · ' + quantity(summary.deaths, 'death') + ' · ' +
+    quantity(summary.experiments, 'completed experiment') + ' · ' + quantity(summary.surprises, 'contradicted prediction') + '.', '']
   const check = summary.retest
   if (check) lines.push('## What happened when I checked again', '',
     'I repeated **' + readable(check.key) + '** from ' + stepLink(check.origin) + ' on ' + briefLink(check.day) +
-    '. I saw an effect on ' + check.effects + ' of 2 tries (' + check.steps.map(stepLink).join(' and ') + '). ' +
+    '. ' + measured({...check, attempts: 2}) + ' (' + check.steps.map(stepLink).join(' and ') + '). ' +
     (check.matched ? 'At least one matched the earlier observation.' : 'Neither matched the earlier observation.'), '')
   if (summary.gains.length) {
     lines.push('## First effects with an inventory gain', '')
@@ -204,7 +216,7 @@ export function dailyText(summary, selection, history, retrospective) {
   for (const r of rows) {
     const prior = history.get(r.key)
     lines.push('- **' + readable(r.key) + '** — ' + measured(r) + ' today. ' +
-      (prior ? 'Earlier, ' + measured(prior) + ' across ' + prior.days + (prior.days === 1 ? ' day' : ' days') +
+      (prior ? 'Earlier, ' + prior.effects + ' of ' + quantity(prior.attempts, 'attempt') + ' across ' + quantity(prior.days, 'day') +
         ' through ' + stepLink(prior.last) + '. ' : 'First recorded day for this test. ') + examples(r) + '.')
   }
   if (!rows.length) lines.push('No completed trials to compare.')

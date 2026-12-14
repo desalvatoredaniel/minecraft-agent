@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { atomic, digest } from './journal-archive.mjs'
-import { briefLink, patterns, stepLink, sorter, reviewer, readable } from './day-memory.mjs'
+import { briefLink, patterns, stepLink, sorter, reviewer, readable, quantity, measured } from './day-memory.mjs'
 
 const marker = '<!-- Pip memory v1 '
 const index = 'Memory index.json'
@@ -64,12 +64,15 @@ function loadIndex(file) {
 function shortText(memory) {
   const book = memory.calendar.today
   const recall = memory.dayMemory
+  const follow = memory.calendar.recent?.at(-1)?.followUp
   const lines = ['# Short-term memory', '', '[[Thinking]] · [[Long-term memory]] · [[Daily review]] · [[Goals]]', '',
-    '## Day ' + book.day, '', 'Through ' + stepLink(book.last) + ' · ' + book.completed + ' completed attempts · ' +
-    book.questions + ' experiments · ' + book.surprises + ' contradicted predictions · ' + book.deaths + ' deaths.', '']
+    '## Day ' + book.day, '', 'Through ' + stepLink(book.last) + ' · ' + quantity(book.completed, 'completed attempt') + ' · ' +
+    quantity(book.questions, 'experiment') + ' · ' + quantity(book.surprises, 'contradicted prediction') + ' · ' +
+    quantity(book.deaths, 'death') + '.', '']
   const goal = memory.goals?.active
   if (goal) lines.push('**Current question** — ' + goal.question, '')
   for (const lesson of book.lessons.slice(0, 3)) {
+    if (lesson.step === follow?.finished) continue
     lines.push('- ' + lesson.question + ' ' + lesson.findings + ' ' + stepLink(lesson.step))
   }
   for (const gain of book.gains.slice(-2)) lines.push('- ' + gain.result + ' at ' + stepLink(gain.step))
@@ -77,13 +80,14 @@ function shortText(memory) {
     const selected = recall.rows.find(r => r.key === recall.key)
     lines.push('', '## From ' + briefLink(recall.day), '',
       'Sorted by ' + (recall.sorted ? sorter : 'local rules') + ' · reviewed by ' + (recall.reviewed ? reviewer : 'local rules') + '.')
-    if (selected) lines.push('', '**Suggested check** · ' + readable(selected.key) +
-      '. I saw an effect on ' + selected.effects + ' of ' + selected.attempts + ' earlier tries. ' + stepLink(selected.last) + '.')
+    if (selected && !follow?.reviewed) lines.push('', '**Suggested check** · ' + readable(selected.key) +
+      '. ' + measured(selected) + ' before today. ' + stepLink(selected.last) + '.')
   }
-  const follow = memory.calendar.recent?.at(-1)?.followUp
   if (follow?.key && follow.start >= book.first && follow.start <= book.last) {
-    lines.push('', '**' + (follow.reviewed ? 'Testing the model’s pick' : 'My morning test') + '** · ' +
+    lines.push('', '**' + (follow.reviewed ? 'Morning test selected by Qwen3 8B' : 'My morning test') + '** · ' +
       readable(follow.key) + ' from ' + stepLink(follow.origin) + '. I started at ' + stepLink(follow.start) + '.')
+    const prior = recall?.rows?.find(r => r.key === follow.key)
+    if (prior && (follow.reviewed || recall.key !== follow.key)) lines.push('', measured(prior) + ' before today.')
     if (follow.finished) lines.push('', follow.verdict + ' · ' + follow.findings + ' ' + stepLink(follow.finished) + '.')
   }
   lines.push('', '## Recent actions', '')

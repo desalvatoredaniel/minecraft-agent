@@ -58,7 +58,7 @@ test('only later recorded play closes a day, selection is cached, existing step 
   assert.equal(fs.existsSync(f.file('Briefs/Day 00003')), false)
   assert.match(f.text('Briefs/Day 00001'), /Reconstructed/)
   assert.match(f.text('Briefs/Day 00002'), /Reviewed at sunrise/)
-  assert.match(f.text('Long-term memory'), /100 attempts had an effect across 2 days/)
+  assert.match(f.text('Long-term memory'), /100 attempts changed the target in view across 2 days/)
   const compact = fs.readFileSync(f.journal, 'utf8')
   assert.equal(compact.match(/^## Step /gm).length, 100)
   assert.match(readStep(f.root, 37), /Step 37[\s\S]*Can I do this/)
@@ -217,7 +217,23 @@ test('short-term memory separates the suggested check from a different trial and
   memory.calendar.today.last = 202
   notes.write(memory)
   assert.match(f.text('Short-term memory'), /Contradicted prediction.+0 of 2.+Step 202/)
-  assert.doesNotMatch(f.text('Short-term memory'), /Testing the model/)
+  assert.doesNotMatch(f.text('Short-term memory'), /selected by Qwen3/)
+})
+
+test('a morning study appears once with a clear criterion and singular counts', async t => {
+  const f = fixture(t)
+  const followUp = {start: 201, finished: 201, key: 'use y', origin: 199, reviewed: true,
+    findings: 'Study interrupted.', verdict: 'Inconclusive'}
+  Object.assign(f.m.calendar.recent[0], {followUp})
+  Object.assign(f.m.calendar.today, {questions: 1, deaths: 1, lessons: [{step: 201, findings: followUp.findings}]})
+  const dayMemory = {day: 2, key: 'use y', reviewed: true, rows: [{key: 'use y', attempts: 2, effects: 1}]}
+  notebook(f.vault).write({...f.m, dayMemory})
+  const note = f.text('Short-term memory')
+  assert.match(note, /1 completed attempt · 1 experiment · 0 contradicted predictions · 1 death\./)
+  assert.match(note, /Morning test selected by Qwen3 8B/)
+  assert.match(note, /1 of 2 attempts produced a visible response before today/)
+  assert.equal(note.match(/Study interrupted/g).length, 1)
+  assert.doesNotMatch(note, /Suggested check/)
 })
 
 test('a concurrent worker yields and a cancelled review can safely retry', async t => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { ask, candidates, chooseEvidence, dailyText, longText, measure, patterns, remember, reviewer, sorter } from './day-memory.mjs'
 import { recallPattern } from './notebook.mjs'
 import { beginStudy, researchRequest } from './science.mjs'
-import { newMemory } from './mind.mjs'
+import { newMemory, learn, choose } from './mind.mjs'
 import { awaitingReview, sunrise, reviewText, recordDay } from './review.mjs'
 
 const signal = new AbortController().signal
@@ -34,7 +34,8 @@ test('long-term memory requires distinct days, counts once and keeps contrary ev
   assert.deepEqual(patterns(history), [])
   const day = today()
   const note = dailyText(day, {keys: ['mine hidden_name'], sorted: false, reviewed: false}, history, false)
-  assert.match(note, /1 of 2 attempts had an effect today.+0 of 2 attempts had an effect/)
+  assert.match(note, /1 of 2 attempts changed the target in view today.+0 of 2 attempts across 1 day /)
+  assert.equal(note.match(/changed the target in view/g).length, 1)
   assert.match(note, /Step 4.+Step 5/)
   remember(history, day)
   remember(history, day)
@@ -64,13 +65,28 @@ test('a brief links the actual retest, excluding off-topic steps, invalid citati
   const check = measureCheck()
   assert.deepEqual(check.retest, {day: 1, origin: 1, key: 'mine hidden_name', steps: [4, 6], effects: 2, matched: false})
   const note = dailyText(check, {keys: ['use hidden_name']}, past(), false)
-  assert.match(note, /Step 1\|step 1.+2 of 2 tries.+Step 4.+Step 6.+Neither matched/)
+  assert.match(note, /Step 1\|step 1.+2 of 2 attempts changed the target.+Step 4.+Step 6.+Neither matched/)
   assert.doesNotMatch(note, /secret prose/)
   for (const invalid of [{interrupted: true}, {conclusion: {...conclusion, steps: [4, 4]}},
     {conclusion: {...conclusion, steps: [5, 6]}}, {conclusion: {...conclusion, verdict: 'Inconclusive'}},
     {study: {...study, origin: 6}}, {study: {...study, source: 'Local sampler'}}]) {
     assert.equal(measureCheck(invalid).retest, undefined)
   }
+})
+
+test('a movement brief explains the same threshold the learner actually measured', () => {
+  const m = newMemory(8)
+  const view = {day: 1, tick: 10, blocks: [], drops: [], pos: [0, 3, 0], inventory: {}, wet: false, yaw: 0, health: 20}
+  const moves = [0.37, 0.6].map(distance => {
+    for (let i = 0; i < 100; i++) {
+      const c = choose(m, view)
+      if (c.action.kind === 'jump') return learn(m, view, c, 'Held movement controls', {...view, pos: [distance, 3, 0]})
+    }
+    throw Error('No jump sampled')
+  })
+  assert.deepEqual(moves.map(r => r.effect), [false, true])
+  const note = dailyText(measure(1, moves), {keys: [moves[0].key]}, new Map(), false)
+  assert.match(note, /1 of 2 attempts covered at least 0.6 blocks horizontally today/)
 })
 
 test('the reviewer chooses from tests within reach at dawn while the evidence sorter still sees other observations', async () => {

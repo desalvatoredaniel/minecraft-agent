@@ -17,7 +17,7 @@ function bucket(view, kind, contact = view.contact) {
 // Read all server updates, including hits followed by regeneration between
 // action boundaries. Wake a resting agent and interrupt a long dig. Never
 // abandon an inventory transaction with an item still on the cursor.
-export function trackVitals(bot) {
+export function trackVitals(bot, warn = (cause = '') => void cause) {
   let prior = bot.health, loss = 0, hits = 0, wake, impulse, digStop
   function velocity(packet) {
     if (!bot.entity || bot.entity.id !== packet.entityId) return
@@ -31,6 +31,7 @@ export function trackVitals(bot) {
       bot.stopDigging()
     }
     wake?.()
+    if (cause === 'injury' || cause === 'low air') warn(cause)
   }
   function health() {
     if (Number.isFinite(prior) && bot.health < prior) {

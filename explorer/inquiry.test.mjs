@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { encode, predict, unpack } from './brain.mjs'
 import { agreement, earlierRuns, applyRuns, openQuestion, observeRun, observeMotion, finishMotion,
-  context, priorTrial, keepEvidence, settled, studyTrials } from './inquiry.mjs'
+  context, motionOpen, priorTrial, keepEvidence, settled, studyTrials } from './inquiry.mjs'
 import { newMemory, choose, learn, canTest } from './mind.mjs'
 import { questions, beginStudy } from './science.mjs'
 import { previousGoals, purpose } from './goals.mjs'
@@ -133,6 +133,47 @@ test('with no open question there is no adviser call, and changed travel evidenc
   m.steps++
   assert.equal(research(m, empty, ctl.signal), true)
   assert.equal(calls, 1)
+})
+
+test('small reversals inside the observed movement threshold settle until a control actually moves farther', () => {
+  const m = newMemory(8)
+  const scene = context(empty)
+  m.lab = {history: []}
+  m.steps = 120
+  const available = () => questions(m, empty).some(q => q.family === 'compare')
+  // Recorded comparison ranges from Day 57. Swapping the winner among
+  // tiny displacements should not keep reopening the comparison.
+  const first = {family: 'compare', scene, finished: 1, verdict: 'Measured',
+    trials: [.4, 0, 0, 0].map(distance => ({distance, scene}))}
+  finishMotion(m.lab, first, false)
+  const next = {...first, finished: 40, trials: [.4, 0, 0, .51].map(distance => ({distance, scene}))}
+  finishMotion(m.lab, next, true)
+  assert.deepEqual(next.trials.map(t => t.distance), [.4, 0, 0, .51])
+  assert.equal(available(), false)
+  const compare = (jump, extra = {}) => {
+    for (const kind of ['walk', 'jump', 'walk', 'jump']) {
+      observeMotion(m, empty, {kind, distance: kind === 'jump' ? jump : .4, ...extra})
+    }
+  }
+  compare(.57)
+  compare(0)
+  for (const extra of [{unmeasured: true}, {interrupted: true}, {beforeDamage: 1}, {decision: {encounter: true}}]) compare(1.5, extra)
+  assert.equal(available(), false)
+  compare(.6)
+  assert.equal(available(), true)
+})
+
+test('incomplete travel studies pause in the original scene without becoming evidence', () => {
+  const m = newMemory(7)
+  const scene = context(empty)
+  m.lab = {history: [{family: 'survey', verdict: 'Inconclusive', finished: 100, scene}]}
+  m.steps = 125
+  const available = v => motionOpen(m, 'survey', context(v))
+  assert.equal(available(empty), false)
+  assert.equal(available({...empty, wet: true}), true)
+  m.steps = 132
+  assert.equal(available(empty), true)
+  assert.equal(m.lab.motion, undefined)
 })
 
 test('out of layouts means no invented project or empty study until a new option is available', () => {

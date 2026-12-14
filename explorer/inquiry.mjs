@@ -149,8 +149,15 @@ export function context(view) {
 const motionKey = (family, scene) => family + '/' + scene
 export function motionOpen(memory, family, scene) {
   const memo = memory.lab?.motion?.[motionKey(family, scene)]
-  return !memo || memo.agree < 2 && memory.steps - memo.step >= recentGap
+  if (memo?.agree >= 2 || memory.steps - memo?.step < recentGap) return false
+  const attempt = memory.lab?.history?.findLast(q => q.family === family && q.scene === scene)
+  return attempt?.verdict !== 'Inconclusive' || memory.steps - attempt.finished >= recentGap
 }
+
+// Keep the raw averages and the original verdict in the journal. For
+// deciding whether to repeat the test, a tiny change of winner is not new
+// evidence when neither control ever met the existing movement threshold.
+const comparison = (distances, result) => distances.length && distances.every(d => d < .6) ? 'short' : result
 
 // A comparison measures distance. A survey measures discoveries. Neither
 // can be judged from the much coarser effect flag for a single movement.
@@ -161,6 +168,7 @@ export function finishMotion(lab, q, result) {
   const key = motionKey(q.family, q.scene)
   const old = motion[key]
   if (q.family === 'survey' && result) { delete motion[key]; return }
+  if (q.family === 'compare') result = comparison(q.trials.map(t => t.distance), result)
   motion[key] = {step: q.finished, result, agree: old?.result === result ? 2 : 1}
 }
 
@@ -173,6 +181,7 @@ export function observeMotion(memory, view, row) {
     for (const key of Object.keys(motion)) if (key.startsWith('survey/')) delete motion[key]
   }
   if (row.decision?.safety || row.decision?.encounter || row.decision?.testing || row.damage ||
+      row.beforeDamage || row.interrupted || row.unmeasured ||
       !Number.isFinite(row.distance)) return
   const key = motionKey('compare', context(view))
   const memo = motion[key]
@@ -183,6 +192,6 @@ export function observeMotion(memory, view, row) {
   pairs[row.kind] = [...pairs[row.kind].slice(-1), row.distance]
   if (pairs[a].length < 2 || pairs[b].length < 2) return
   const mean = k => +((pairs[k][0] + pairs[k][1]) / 2).toFixed(2)
-  if ((mean(b) > mean(a)) !== memo.result) delete motion[key]
+  if (comparison([...pairs[a], ...pairs[b]], mean(b) > mean(a)) !== memo.result) delete motion[key]
   else delete memo.pairs
 }

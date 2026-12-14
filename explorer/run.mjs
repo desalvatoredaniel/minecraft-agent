@@ -25,8 +25,8 @@ function connect(port, watch) {
   })
   const session = new AbortController()
   const {signal} = session
-  const vitals = trackVitals(bot)
   let adventure, perception
+  const vitals = trackVitals(bot, cause => perception?.warning(cause))
   for (const event of /** @type {const} */ (['error', 'end', 'kicked', 'death'])) {
     bot.on(event, () => session.abort(Error(event)))
   }
@@ -61,10 +61,12 @@ function connect(port, watch) {
       // Stamp journal entries with the world's clock, separately from the
       // inputs to the neural network.
       return {...view, contact: perception.read(view.creatures), ...vitals.read(consume), ...adventure.read(consume),
+        ...(consume ? {deferredSounds: perception.takeDeferred()} : {}),
         day: bot.time.day == null ? undefined : bot.time.day + 1, tick: bot.time.timeOfDay}
     },
     act: action => bounded(() => {
       vitals.read(true)
+      perception.takeDeferred()
       return perform(bot, action, vitals.interrupted)
     }, 16000),
     settle: ms => bounded(async () => vitals.rest(ms), 1500),

@@ -41,7 +41,13 @@ export function movementChange(m) {
 export function contactNotice(c) {
   if (!Number.isFinite(c?.offset) || Math.abs(c.offset) > 180) return null
   const direction = Math.abs(c.offset) <= 22 ? 'ahead' : Math.abs(c.offset) >= 135 ? 'behind' : c.offset > 0 ? 'left' : 'right'
-  if (c.source === 'heard') return 'Pip heard movement  ·  ' + direction
+  if (c.source === 'heard') {
+    if (Number.isInteger(c.checks) && c.checks > 0 && c.checks <= 8 &&
+        Number.isInteger(c.warnings) && c.warnings >= 0 && c.warnings <= c.checks) {
+      return 'Heard ' + direction + '  ·  ' + c.warnings + ' warnings in ' + c.checks + (c.checks === 1 ? ' check' : ' checks')
+    }
+    return 'Pip heard movement  ·  ' + direction
+  }
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(c.name) || !Number.isFinite(c.distance)) return null
   const name = c.name.replaceAll('_', ' ')
   if (c.source === 'memory' && Number.isInteger(c.age) && c.age >= 0 && c.age < 6) {

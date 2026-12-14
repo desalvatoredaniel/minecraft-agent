@@ -3,6 +3,7 @@ import { matches, recordStudy, studyBadge } from './science.mjs'
 import { assess, noteSafety, warning, recoveryOptions, safetyQuestion } from './survival.mjs'
 import { awardSurvival } from './adventure.mjs'
 import { attention } from './perception.mjs'
+import { familiar } from './hearing.mjs'
 import { previousChange, placementLabel, feedback, effectRate, recentEffort, sampleUncertain } from './experience.mjs'
 import { layouts, largeLayouts, layoutKey, tried } from './layouts.mjs'
 import { context, motionOpen, observeRun, observeMotion, openQuestion, unfinished, priorTrial, logTrial, keepEvidence } from './inquiry.mjs'
@@ -129,6 +130,7 @@ function features(model, view, recent, near, visited, space, {action, key, prior
   const contact = view.contact
   if (contact) {
     common.push('sense=' + contact.source, 'bearing=' + Math.round(contact.offset / 45))
+    if (familiar(contact)) common.push('repeatedSound')
     if (contact.source === 'sight') common.push('motion=' + contact.movement, 'number=' + Math.min(3, contact.count))
     if (contact.source === 'memory') common.push('last=' + symbol(contact.name), 'ago=' + contact.age)
     if (kind === 'turn') common.push('afterTurn=' + Math.round(Math.abs(((contact.offset - degrees + 540) % 360) - 180) / 45))
@@ -205,8 +207,10 @@ function explain(action, decision) {
     ' at the spot I touched.' : ''
   const cue = decision.encounter ? contactQuestion(decision.contact, kind) :
     decision.priorEdit ? 'I might reverse my change from step ' + decision.priorEdit + '.' : ''
+  const hearing = familiar(decision.contact) ? ' I heard movement there again. In my last ' +
+    decision.contact.checks + ' checks here I saw no creature and took no hit in the next ten seconds.' : ''
   return (cue || evidence) + ' ' + (decision.inspect ? 'I’m turning toward the last direction I noticed.' : why) +
-    (cue ? ' ' + evidence : '') + recall + observed
+    (cue ? ' ' + evidence : '') + recall + observed + hearing
 }
 
 export function choose(memory, view, focus = 'balanced') {
@@ -456,6 +460,7 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   const entry = {
     ...pending, effect, result, changes, first, nearby, newGrid, pos: after.pos, newRegion,
     ...(unmeasured ? {unmeasured, stopCause: kind === 'mine' ? after.digStop : undefined} : {}),
+    ...(after.deferredSounds ? {deferredSounds: after.deferredSounds} : {}),
     distance: +distance.toFixed(2), rise: +(after.pos[1] - before.pos[1]).toFixed(2),
     health: +(after.health - before.health).toFixed(2), reward: 0
   }

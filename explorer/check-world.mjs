@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import mineflayer from 'mineflayer'
 import { Vec3 } from 'vec3'
 import { trackAdventure, awardSurvival } from './adventure.mjs'
-import { newSafety } from './survival.mjs'
+import { newSafety, trackVitals } from './survival.mjs'
 import { newMemory, choose, learn } from './mind.mjs'
 import { recordDay, sunrise } from './review.mjs'
 import { encode, train } from './brain.mjs'
@@ -253,19 +253,49 @@ try {
   await bot.look(0, 0, true)
   assert.equal(eyes().creatures, undefined)
   perception.close()
-  const fresh = trackCreatures(bot)
+  const vitals = trackVitals(bot, cause => fresh.warning(cause))
+  const fresh = trackCreatures(bot, vitals.wake)
   assert.equal(fresh.read(), undefined)
+  send('setblock 0 151 -2 stone')
+  await fixture('slow surface in front', () => block(151, -2) === 'stone')
+  const surface = sense(bot).blocks.find(b => b.pos.join() === '0,151,-2')
+  assert.ok(surface)
+  const startTrial = () => perform(bot, {kind: 'mine', target: surface}, vitals.interrupted)
   let played = false
   const heardSound = name => { if (/zombie[._]ambient/.test(name)) played = true }
   bot.on('soundEffectHeard', heardSound)
-  send('playsound minecraft:entity.zombie.ambient hostile ObserverTest 0.5 150 6.5 1 1')
-  await fixture('sound behind the player', () => played)
-  bot.off('soundEffectHeard', heardSound)
+  async function play() {
+    played = false
+    send('playsound minecraft:entity.zombie.ambient hostile ObserverTest 0.5 150 6.5 1 1')
+    await fixture('sound behind the player', () => played)
+  }
+  const initial = startTrial()
+  await fixture('active trial', () => bot.targetDigBlock)
+  await play()
   const heard = fresh.read()
   assert.equal(heard?.source, 'heard')
   assert.ok(Math.abs(heard.offset) >= 178)
   assert.ok(!('name' in heard) && !('distance' in heard))
-  console.log('PASS real sound from behind has direction only')
+  assert.equal(await initial, 'Digging stopped')
+  assert.equal(vitals.read(true).digStop, 'sound')
+  assert.equal(block(151, -2), 'stone')
+  console.log('PASS a novel sound from behind interrupts the trial without revealing a target')
+  for (let i = 1; i <= 4; i++) {
+    await delay(10400)
+    if (i < 4) await play()
+  }
+  const repeated = startTrial()
+  await fixture('second active trial', () => bot.targetDigBlock)
+  await play()
+  bot.off('soundEffectHeard', heardSound)
+  const known = fresh.read()
+  assert.ok(known && 'checks' in known && known.checks === 4 && known.warnings === 0)
+  assert.equal(attention(known), false)
+  assert.equal(fresh.takeDeferred(), 1)
+  assert.equal(await repeated, 'Target changed in view')
+  assert.equal(vitals.read(true).digStop, undefined)
+  assert.equal(block(151, -2), 'air')
+  console.log('PASS the same sound after four observed quiet intervals allows a server-confirmed change')
   send('fill -1 150 -11 1 152 -11 air')
   send('tp @e[type=zombie,limit=1,sort=nearest] 0.5 150 -5.5')
   await fixture('moved target', () => block(150, -11) === 'air' && zombie(-5.5))
@@ -277,6 +307,7 @@ try {
   assert.ok(watch.decision.encounter)
   assert.ok(['walk', 'jump', 'turn'].includes(watch.action.kind))
   fresh.close()
+  vitals.close()
   send('kill @e[type=zombie]')
   console.log('PASS direct sight at fourteen blocks, last seen behind, full occlusion, six-block attention before reach')
   // Isolated sensor calibration. The fixture changes the available space.

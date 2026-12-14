@@ -30,6 +30,7 @@ test('a moving creature can enter sight between decisions, leave it and move wit
   bot.emit('physicsTick')
   const current = radar.read(sense(bot).creatures)
   assert.equal(current.source, 'sight')
+  assert.ok('movement' in current)
   assert.equal(current.movement, 'closer')
   assert.match(contactNotice(current), /shadow.*blocks ahead.*closer/)
   bot.entity.yaw = Math.PI

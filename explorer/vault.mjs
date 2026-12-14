@@ -52,6 +52,8 @@ function outcome(entry) {
   const change = [entry.result, 'horizontal travel ' + entry.distance, 'health change ' + entry.health]
   if (entry.damage) change.push('took ' + entry.damage + ' damage in ' + entry.hits + (entry.hits === 1 ? ' hit' : ' hits'))
   if (entry.unmeasured) change.push('inconclusive' + (entry.stopCause ? ' · stopped by ' + entry.stopCause : ''))
+  if (entry.deferredSounds) change.push('kept going through ' + entry.deferredSounds +
+    (entry.deferredSounds === 1 ? ' familiar sound' : ' familiar sounds'))
   if (entry.airChange) change.push('air ' + entry.air + '/20')
   if (entry.recovered) change.push(entry.recovered + ' stable steps, resuming exploration')
   if (entry.mobility) change.push(movementChange(entry.mobility) + ' See [[Learning]].')

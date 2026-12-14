@@ -2,6 +2,8 @@
 // No model completions, personal notes or raw event text are interpreted here.
 import { measured, quantity, readable, stepLink } from './day-memory.mjs'
 import { footprint } from './footprint.mjs'
+import { projectLinks, projectPages, projectSummary } from './project-notes.mjs'
+import { spatialNote } from './spatial-memory.mjs'
 
 const motivations = {
   curiosity: 'Seeing something unfamiliar',
@@ -178,8 +180,10 @@ export function workingPages(memory, skills = []) {
   const cite = steps => [...new Set(rows(steps).filter(valid))].slice(-8).map(stepLink).join(' · ')
   const evidence = rows(p.evidence).filter(r => valid(r?.step) && validKey(r.key) &&
     !r.interrupted && !r.unmeasured && typeof r.effect === 'boolean').slice(-48)
-  const lines = ['# Pip’s mind', '', navigation, '', '[[Mind/Map|Map]] · [[Thinking]] · [[Learning]] · [[Short-term memory]] · [[Long-term memory]]', '',
-    '## What I am working on', '', question(p.active?.question) ?? question(memory.goals?.active?.question) ??
+  const lines = ['# Pip’s mind', '', navigation, '', ...(memory.projects ? [projectLinks, ''] : []),
+    '[[Mind/Map|Map]] · ' + (memory.spatial ? '[[Mind/Spatial memory|Spatial memory]] · ' : '') +
+    '[[Thinking]] · [[Learning]] · [[Short-term memory]] · [[Long-term memory]]', '',
+    '## What I am working on', '', projectSummary(memory) ?? question(p.active?.question) ?? question(memory.goals?.active?.question) ??
     'I am between projects.', '', '## What my choices say about me', '']
   if (evidence.length) {
     const verbs = new Map()
@@ -202,6 +206,8 @@ export function workingPages(memory, skills = []) {
   if (!ranked.length) lines.push('No scores yet.')
   return {
     'Mind.md': [...lines, ''].join('\n'),
+    ...(memory.projects ? projectPages(memory) : {}),
+    ...(memory.spatial ? {'Mind/Spatial memory.md': spatialNote(memory)} : {}),
     ...(memory.reach ? {'Mind/Map.md': footprint(memory)} : {}),
     'Mind/Ambitions.md': ambitions(p, memory.goals?.active, valid, cite),
     'Mind/Beliefs.md': beliefs(memory, valid),

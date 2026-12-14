@@ -21,6 +21,8 @@ import { proposeHypothesis } from './hypotheses.mjs'
 import { acceptComparison, comparisonEvidence } from './purpose.mjs'
 import { breakWorld } from './foresight.mjs'
 import { breakReach } from './reach.mjs'
+import { breakProjects, proposeProjects, startProject } from './projects.mjs'
+import { chooseProject } from './project-adviser.mjs'
 
 function connect(port, watch) {
   const bot = mineflayer.createBot({
@@ -92,7 +94,13 @@ function connect(port, watch) {
 const overloaded = () => loadavg()[0] >= 2 * availableParallelism()
 const noAdviser = async () => undefined
 const adviserRest = 6 * 60 * 1000
-export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoad = overloaded, compare = proposeHypothesis) {
+function availableForProject(memory) {
+  const goal = memory.purpose?.active
+  return !memory.goals?.active && !goal?.range && goal?.drive !== 'survival' && !memory.reach?.pending
+}
+
+export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoad = overloaded, compare = proposeHypothesis,
+  select = chooseProject) {
   let busy = false, ready, sample, restUntil = 0
   return (memory, view, signal) => {
     if (signal.aborted || memory.version !== 2 || memory.lab?.active || warning(memory, view) || awaitingReview(memory)) return false
@@ -121,8 +129,13 @@ export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoa
     const lab = memory.lab ??= {history: []}
     const last = lab.history.at(-1)
     if (ready) {
-      const {proposal, comparison, from, requested} = ready
+      const {proposal, comparison, project, from, requested} = ready
       ready = undefined
+      if (project) {
+        if (availableForProject(memory) && (memory.survival?.lastAlarm ?? 0) <= from && now() - requested < 30000 &&
+            memory.steps >= from && memory.steps - from <= 24) startProject(memory, view, project.index, project.source)
+        return false
+      }
       if (comparison) {
         if ((memory.survival?.lastAlarm ?? 0) <= from && now() - requested < 30000 &&
             memory.steps >= from && memory.steps - from <= 24) acceptComparison(memory, comparison)
@@ -138,8 +151,18 @@ export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoa
     }
     const requested = at, from = memory.steps
     const s = memory.purpose
+    if (memory.projects?.active) return false
     // Share the single background slot. An unavailable or overloaded
     // adviser cannot stall the game, or queue up multiple local models.
+    const plans = availableForProject(memory) ? proposeProjects(memory, view) : []
+    if (plans.length) {
+      busy = true
+      select(structuredClone(plans), signal, requested < restUntil ? null : undefined).then(project => {
+        if (project && !signal.aborted) ready = {project, from, requested}
+        busy = false
+      }, () => { busy = false })
+      return true
+    }
     if (s?.evidence?.length >= 12 && !s.hypothesis && from >= (s.nextProposal ?? 0)) {
       s.nextProposal = from + 48
       busy = true
@@ -209,6 +232,7 @@ export async function explore({vault, join, signal, watch = null, research = nul
         if (fresh) {
           breakWorld(memory)
           breakReach(memory)
+          breakProjects(memory, true)
           if (memory.purpose?.active?.drive === 'survival') memory.purpose.active.progress = 0
           if (memory.purpose) memory.purpose.safe = 0
           fresh = false

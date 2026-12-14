@@ -6,6 +6,7 @@ import { recordDay, reviewFile, reviewText } from './review.mjs'
 import { contactNotice, movementLine, movementChange, forecastLine } from '../watch/hud.js'
 import { notebook, saveNote } from './notebook.mjs'
 import { workingPages } from './working-mind.mjs'
+import { projectLinks, projectSummary } from './project-notes.mjs'
 import { learnedSkills } from './foresight.mjs'
 import { agreement, applyRuns, settled } from './inquiry.mjs'
 
@@ -217,9 +218,12 @@ function survival(memory) {
 function projects(memory) {
   const state = memory.goals
   const goal = state.active
+  const pursuit = projectSummary(memory)
   const rows = ['# Goals', '', '[[Thinking]] · [[Daily review]] · [[Questions]] · [[Learning]]', '',
+    ...(memory.projects ? [projectLinks, ''] : []),
     'I build goals from outcomes I have observed. I can change how I pursue them, take time to explore or put them aside.', '']
-  if (goal) {
+  if (pursuit) rows.push('## Current project', '', pursuit, '')
+  else if (goal) {
     rows.push('## ' + goal.question, '', goal.why, '',
       'Evidence at ' + goal.evidence.map(link).join(' and ') + '. I picked this goal at ' + link(goal.start) + '.', '')
     const last = memory.recent.at(-1)?.goal
@@ -248,10 +252,15 @@ export function openVault(root, recall = undefined, daily = false) {
   fs.mkdirSync(path.join(root, 'Reviews'), {recursive: true})
   let previousReview, lastMind
   function writeMind(memory) {
-    const state = memory.purpose
-    if (!state) return
+    const state = memory.purpose ?? {}
+    const plans = memory.projects
+    if (!memory.purpose && !plans && !memory.spatial) return
+    const closed = plans?.history?.at(-1)
+    const credit = plans?.credit?.at(-1)
     const signature = [Math.floor(memory.steps / 12), state.active?.start, state.active?.progress, state.hypothesis?.start,
-      state.hypothesis?.trials.length, state.today?.day, memory.goals?.active?.start].join('/')
+      state.hypothesis?.trials.length, state.today?.day, memory.goals?.active?.start,
+      plans?.active?.start, plans?.active?.index, closed?.end, closed?.outcome, credit?.end, credit?.target,
+      plans?.plans?.length, memory.spatial?.revisions?.at(-1)?.step].join('/')
     if (lastMind === signature) return
     try {
       const dir = path.join(root, 'Mind')
@@ -336,6 +345,7 @@ export function openVault(root, recall = undefined, daily = false) {
   }
   function show(memory, status, view = null, choice = null) {
     const lines = ['# Thinking', '', '[[Intention]] · [[Mind]] · [[Goals]] · [[Questions]] · [[Learning]] · [[Daily review]] · [[Survival]] · [[Discoveries]] · [[Publishing queue]] · [[Memory]]', '',
+      ...(memory.projects ? [projectLinks, ''] : []),
       '**' + status + '** · ' + time() + ' · ' + memory.steps + ' recorded attempts', '']
     if (notes) {
       lines.push('[[Short-term memory]] · [[Long-term memory]]', '')

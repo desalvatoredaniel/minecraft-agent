@@ -149,7 +149,7 @@ try {
   await fixture('motion placement stock and pose', () => holding('dirt', 1) &&
     bot.entity.position.distanceTo(origin) < .01 && bot.entity.onGround)
   await perform(bot, {kind: 'turn', pitch: -90})
-  const start = sense(bot)
+  const start = {...sense(bot), day: bot.time.day + 1, tick: bot.time.timeOfDay}
   const feet = bot.entity.position.floored()
   const floor = inColumn(start, feet.y - 1)
   assert.deepEqual(floor?.face, [0, 1, 0])
@@ -163,14 +163,22 @@ try {
   await fixture('server placement and landing', () => bot.blockAt(feet)?.name === 'dirt' &&
     !holding('dirt', 1) && bot.entity.onGround && bot.entity.position.distanceTo(origin.offset(0, 1, 0)) < .01)
   const key = motionKey('place dirt against stone', motion)
-  const practice = newMemory(335)
-  const outcome = learn(practice, start, {action, key, decision: {}, inputs: encode('place', []),
-    reason: 'fixture'}, response, sense(bot))
+  const practice = {...newMemory(335), spatial: undefined, projects: undefined}
+  const attempt = {action, key, decision: {}, inputs: encode('place', []), reason: 'fixture'}
+  const landed = sense(bot)
+  const outcome = learn(practice, start, attempt, response, landed)
   assert.equal(outcome.effect, true)
   assert.ok('rise' in outcome && outcome.rise === 1)
   assert.ok(outcome.changes.includes('-1 dirt'))
   assert.equal(practice.trials[key].example.placed, 'dirt')
   assert.equal(practice.trials['place dirt against stone'], undefined)
+  // Only the two sensed views and the real hand response go to the recorder.
+  assert.ok(practice.projects.concepts.length > 0)
+  assert.equal(practice.spatial.cells[floor.pos.join(',')].name, floor.name)
+  assert.equal(practice.spatial.cells[feet.toArray().join(',')].name, 'dirt')
+  assert.deepEqual(practice.spatial.revisions.filter(r => r.source === 'place'),
+    [{step: outcome.step, pos: feet.toArray(), from: null, to: 'dirt', source: 'place'}])
+  console.log('PASS observed geometry and confirmed placement recorded at the touched face')
   send('setblock 0 150 0 air')
   await fixture('cleared motion fixture', () => block(150, 0) === 'air' && bot.entity.onGround &&
     bot.entity.position.distanceTo(origin) < .01)

@@ -13,6 +13,7 @@ import { basicKey, bearings, movements, motions, motionKey, movementKey, timingG
 import { forecast, observeWorld } from './foresight.mjs'
 import { rangeOptions } from './reach.mjs'
 import { ambition, forecastValue, intentionInputs, recordPurpose, relevance } from './purpose.mjs'
+import { matchesLink, projectGoal, recordProject } from './projects.mjs'
 
 export { layouts, largeLayouts }
 
@@ -295,8 +296,9 @@ export function choose(memory, view, focus = 'balanced') {
   let study = !alert && !encounter && focus === 'balanced' ? memory.lab?.active : undefined
   // A continuing project owns its next decision even after a restart.
   // A search can begin with a gap in observations and no known route.
-  const legacy = memory.purpose?.active ? undefined : purpose(memory, view, focus, alert, encounter)
-  const project = ambition(memory, view, focus, alert || encounter, legacy)
+  const spatial = projectGoal(memory, view, focus, alert || encounter)
+  const legacy = spatial || memory.purpose?.active ? undefined : purpose(memory, view, focus, alert, encounter)
+  const project = spatial ?? ambition(memory, view, focus, alert || encounter, legacy)
   const plan = legacy ?? project
   const {all, tests, aimed} = candidates(view, memory, recent.at(-1), study, plan, alert || encounter)
   const focused = all.filter(pool => group(pool[0].action.kind) === focus)
@@ -332,6 +334,23 @@ export function choose(memory, view, focus = 'balanced') {
   const rangeTest = directed && project?.goal.range && memory.reach?.summary?.plateau && !memory.reach.pending
   if (rangeTest) pools = rangeOptions(memory, view, pools)
   const intent = directed ? intentionInputs(plan) : []
+  if (directed && spatial) {
+    intent.push('destination=' + spatial.goal.id)
+    if (spatial.link) intent.push('next=' + spatial.link.to)
+    // A reservoir can omit a once-observed target or timing. Offer a
+    // matching live option alongside all others on directed steps only.
+    if (spatial.link?.edit && !pools.flat().some(o => matchesLink(spatial, view, o))) {
+      const key = spatial.link.control.split('|')[0]
+      const prior = recent.at(-1)
+      if (!prior?.interrupted || prior.key !== key) {
+        for (const option of options(view, memory, {family: 'repeat', key})) {
+          if (option.key !== key || !matchesLink(spatial, view, option)) continue
+          pools.find(pool => pool[0].action.kind === option.action.kind)?.push(option)
+          break
+        }
+      }
+    }
+  }
   // A live comparison can steer sampling among available options, never
   // manufacture a target, replay a stale click, or override a safety cue.
   for (const option of pools.flat()) {
@@ -340,7 +359,9 @@ export function choose(memory, view, focus = 'balanced') {
     option.recentlyStopped = memory.steps - row?.stoppedAt < 64
     option.rate = effectRate(row?.observed ?? row?.since)
     if (directed) option.outlook = forecast(memory, view, option)
-    if (directed && project) option.fit = relevance(memory, view, project.goal, option)
+    if (directed && spatial) {
+      if (matchesLink(spatial, view, option)) option.fit = 'project'
+    } else if (directed && project) option.fit = relevance(memory, view, project.goal, option)
     option.inputs = features(model, view, recent, near, visited, space, option, intent)
     option.prediction = predict(weights, option.inputs)
     option.evidence = assess(memory, view, option.action, alert)
@@ -349,7 +370,8 @@ export function choose(memory, view, focus = 'balanced') {
     const protection = follow ? hazard(memory, view, option.action.kind, plan) : 0
     option.adjustment = directed ? forecastValue(plan.goal, option.outlook) : 0
     const interest = option.fit && !risk && !(option.outlook?.harm > .5) ?
-      (project.goal.drive === 'understanding' || option.fit === 'practice' ? .16 : .06) : 0
+      (option.fit === 'project' ? .3 * (spatial.link.successes + 1) / (spatial.link.attempts + 2) :
+        project.goal.drive === 'understanding' || option.fit === 'practice' ? .16 : .06) : 0
     option.score = (alert ? .35 : 1) * option.prediction.value + help - risk + investigate - protection + option.adjustment + interest
   }
   // Keep the baseline uniform draw. Only repurpose the extra draws when
@@ -462,6 +484,7 @@ export function learn(memory, before, choice, result, after, fatal = null) {
     advanceGoal(memory, before, choice, entry, null)
     observeWorld(memory, before, choice, entry, null)
     recordPurpose(memory, before, choice, entry, null)
+    recordProject(memory, before, choice, entry, null)
     recordStudy(memory, before, choice, entry)
     memory.recent = [...memory.recent.slice(-7), entry]
     return entry
@@ -574,6 +597,7 @@ export function learn(memory, before, choice, result, after, fatal = null) {
   advanceGoal(memory, before, choice, entry, after)
   observeWorld(memory, before, choice, entry, after)
   recordPurpose(memory, before, choice, entry, after)
+  recordProject(memory, before, choice, entry, after)
   recordStudy(memory, before, choice, entry)
   memory.recent = [...memory.recent.slice(-7), entry]
   // Bounded working memory. Older field journal pages remain readable.

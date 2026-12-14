@@ -19,6 +19,7 @@ test('a local setup accepts a key only once and never echoes it, including for a
   const url = room.origin
   const form = await fetch(url)
   assert.equal(form.headers.get('cache-control'), 'no-store')
+  assert.equal(form.headers.get('referrer-policy'), 'same-origin')
   assert.match(form.headers.get('content-security-policy'), /default-src 'none'/)
   const html = await form.text()
   assert.match(html, /type="password"/)
@@ -30,6 +31,7 @@ test('a local setup accepts a key only once and never echoes it, including for a
     body: new URLSearchParams({nonce: proof, stream}).toString(), redirect: 'manual'
   })
   assert.equal((await submit('https://example.org', nonce)).status, 403)
+  assert.equal((await submit('null', nonce)).status, 403)
   assert.equal((await submit(url, 'wrong')).status, 403)
   assert.equal((await submit(url, nonce, link)).status, 400)
   assert.equal((await submit(url, nonce, credential.repeat(50))).status, 413)

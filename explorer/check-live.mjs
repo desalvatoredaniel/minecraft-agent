@@ -2,9 +2,42 @@
 // or account credential in this process. Decode what the uploader would get.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { chromium } from 'playwright-core'
 import ffmpeg from '@ffmpeg-installer/ffmpeg'
 import { playlist } from './ingest.mjs'
 import { streamCamera } from './hls.mjs'
+import { controlRoom } from './connection.mjs'
+
+// Exercise the actual browser navigation. A fetch with manually supplied
+// headers would miss a form that posts a null Origin. No uploader is created.
+async function checkLocalForm() {
+  const stop = new AbortController()
+  const room = await controlRoom(stop.signal, 0)
+  const dummy = ['local', 'only', 'testing'].join('-')
+  let browser
+  try {
+    browser = await chromium.launch({channel: 'chrome', headless: true})
+    const page = await browser.newPage()
+    page.setDefaultTimeout(10000)
+    await page.goto(room.origin + '/')
+    await page.locator('input[type=password]').fill(dummy)
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === room.origin + '/start'),
+      page.getByRole('button', {name: 'Send gameplay to YouTube'}).click()
+    ])
+    assert.equal(response.status(), 303)
+    assert.equal(response.request().headers().origin, room.origin)
+    await page.getByText(/accepted locally/).waitFor()
+    assert.equal(await room.key, dummy)
+    assert.equal(await page.locator('form').count(), 0)
+    assert.ok(!(await page.content()).includes(dummy))
+    console.log('PASS one-time local form in Chrome with dummy input. No uploader.')
+  } finally {
+    stop.abort()
+    await browser?.close()
+  }
+}
+await checkLocalForm()
 
 let expected, total = 0, media = [], latestSequence = 0
 const receive = playlist(async (name, bytes) => {

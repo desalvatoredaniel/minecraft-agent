@@ -67,7 +67,9 @@ export async function controlRoom(signal, port = 3079) {
   const server = createServer(async (req, res) => {
     const reply = (status, text = '') => {
       res.writeHead(status, {'Cache-Control': 'no-store', 'Content-Type': 'text/html; charset=utf-8',
-        'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+        // Browser form POSTs must retain the local Origin. No referrer is
+        // sent to a different origin, and the URL never includes a key.
+        'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
       res.end(text)
     }

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import mineflayer from 'mineflayer'
 import { sense, perform } from './body.mjs'
-import { canTest, choose, learn } from './mind.mjs'
+import { canTest, canTestProject, choose, learn } from './mind.mjs'
 import { openVault } from './vault.mjs'
 import { startWorld } from './world.mjs'
 import { startWatch } from './watch.mjs'
@@ -128,12 +128,20 @@ export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoa
     if (highLoad() || disrupted) restUntil = at + adviserRest
     const lab = memory.lab ??= {history: []}
     const last = lab.history.at(-1)
+    // Several destinations may share one opening. Cache only within this
+    // observation. A new view, including the handoff, gets a fresh check.
+    const openings = new Map()
+    const available = plan => {
+      const key = plan.link.control + '|' + (plan.link.adjacent ? plan.pattern : '')
+      if (!openings.has(key)) openings.set(key, canTestProject(memory, view, plan))
+      return openings.get(key)
+    }
     if (ready) {
       const {proposal, comparison, project, from, requested} = ready
       ready = undefined
       if (project) {
         if (availableForProject(memory) && (memory.survival?.lastAlarm ?? 0) <= from && now() - requested < 30000 &&
-            memory.steps >= from && memory.steps - from <= 24) startProject(memory, view, project.index, project.source)
+            memory.steps >= from && memory.steps - from <= 24) startProject(memory, view, project.index, project.source, available)
         return false
       }
       if (comparison) {
@@ -154,7 +162,7 @@ export function backgroundResearch(prepare = beginStudy, now = Date.now, highLoa
     if (memory.projects?.active) return false
     // Share the single background slot. An unavailable or overloaded
     // adviser cannot stall the game, or queue up multiple local models.
-    const plans = availableForProject(memory) ? proposeProjects(memory, view) : []
+    const plans = availableForProject(memory) ? proposeProjects(memory, view, available) : []
     if (plans.length) {
       busy = true
       select(structuredClone(plans), signal, requested < restUntil ? null : undefined).then(project => {

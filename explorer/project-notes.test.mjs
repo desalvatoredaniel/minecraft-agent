@@ -63,6 +63,19 @@ test('untrusted project prose, out of range credit and ungrounded concepts stay 
   assert.doesNotMatch(Object.values(pages).join(''), /private|## C0|## C4|Observed difference|Current subgoal/)
 })
 
+test('project pages separate measured tests from unavailable choices without inferring counts for earlier projects', () => {
+  const stalled = {...closed, outcome: 'Inconclusive', index: 0, attempts: 0, unavailable: 8}
+  const pages = render({concepts, active: {...active, attempts: 3, unavailable: 2}, history: [stalled]})
+  assert.match(pages['Mind/Active projects.md'], /3 measured tests.*2 consecutive project decisions without a usable action/)
+  assert.match(pages['Mind/Long-term ambitions.md'], /Inconclusive.*0 measured tests.*8 consecutive project decisions/)
+  const old = render({concepts, active, history: [closed]})
+  assert.doesNotMatch(Object.values(old).join(''), /measured test|consecutive project decision/)
+  for (const bad of [{attempts: -1, unavailable: 'private'}, {attempts: 0, unavailable: 9},
+    {attempts: 99, unavailable: -1}, {attempts: 1.1, unavailable: 8}]) {
+    assert.deepEqual(render({concepts, active: {...active, ...bad}, history: [{...closed, ...bad}]}), old)
+  }
+})
+
 test('vault links, progress, completion and later evidence refresh within one twelve-step window', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pip-projects-'))
   t.after(() => fs.rmSync(root, {recursive: true, force: true}))

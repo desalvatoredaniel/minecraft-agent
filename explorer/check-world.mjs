@@ -19,6 +19,7 @@ import { encode, train } from './brain.mjs'
 import { perform, sense } from './body.mjs'
 import { motionKey } from './controls.mjs'
 import { profile } from './mobility.mjs'
+import { routeForecast } from './route-memory.mjs'
 import { attention, trackCreatures } from './perception.mjs'
 
 const home = path.resolve(import.meta.dirname, '../server')
@@ -427,7 +428,7 @@ try {
   await bot.look(0, 0, true)
   const walker = newMemory(29)
   const stride = async () => {
-    const before = sense(bot)
+    const before = {...sense(bot), day: bot.time.day + 1, tick: bot.time.timeOfDay}
     let choice
     for (let n = 0; n < 500; n++) {
       choice = choose(walker, before)
@@ -447,6 +448,10 @@ try {
   for (let n = 0; n < 16 && walker.mobility.status !== 'limited'; n++) await stride()
   const loss = walker.mobility.history.at(-1)
   assert.ok(loss?.status === 'limited' && loss.credits.some(c => c.delta < 0 && loss.step - c.step > 2))
+  const originView = sense(bot)
+  const trial = {action: {kind: 'walk'}}
+  const blocked = routeForecast(walker, originView, trial)
+  assert.ok(blocked && blocked.attempts >= 3 && blocked.score < 0)
   const constrained = profile(sense(bot))
   send('fill 7 154 0 11 156 0 air')
   await fixture('movement lane opened', () => wall() === 'air')
@@ -456,6 +461,9 @@ try {
   assert.ok(recovery?.status === 'mobile' && recovery.credits.some(c => c.delta > 0))
   assert.equal(walker.mobility.history.length, 2)
   assert.equal(walker.steps, walker.model.trained)
+  const revised = routeForecast(walker, originView, trial)
+  assert.ok(revised && revised.score > blocked.score && revised.moved > blocked.moved)
+  console.log('PASS route estimate revised after a real departure from the formerly blocked position')
   console.log('PASS real movement at a barrier and after the fixture opened it', {
     lossSpan: loss.span, regainedSpan: recovery.span, attempts: walker.steps,
     oldestAdjusted: loss.step - loss.credits[0].step})

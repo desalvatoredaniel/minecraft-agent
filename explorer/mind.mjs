@@ -12,6 +12,7 @@ import { spatialInputs, relativeTarget, noteMobility, breakMobility } from './mo
 import { basicKey, bearings, movements, motions, motionKey, movementKey, timingGroups, variants } from './controls.mjs'
 import { forecast, observeWorld } from './foresight.mjs'
 import { rangeOptions } from './reach.mjs'
+import { routeForecast } from './route-memory.mjs'
 import { ambition, forecastValue, intentionInputs, recordPurpose, relevance } from './purpose.mjs'
 import { matchesLink, projectGoal, recordProject } from './projects.mjs'
 
@@ -97,6 +98,28 @@ export function canTest(study, view, memory = undefined) {
   if (study.scene && (study.scene !== context(view) || !motionOpen(memory ?? {}, study.family, study.scene))) return false
   for (const candidate of options(view, memory, study)) {
     if (fitsStudy(memory, study, candidate.action, candidate.key, view)) return true
+  }
+  return false
+}
+
+// Resolve a remembered action against today's visible targets and stock.
+// No random samples, changed inventory or previously saved click positions.
+function *projectOptions(memory, view, plan) {
+  if (!plan?.link) return
+  const key = plan.link.control.split('|')[0]
+  const prior = memory.recent.at(-1)
+  if (prior?.interrupted && prior.key === key) return
+  for (const option of options(view, memory, {family: 'repeat', key})) {
+    if (option.key === key && matchesLink(plan, view, option)) yield option
+  }
+}
+
+const suitable = (risk, outlook) => risk < .5 && !(outlook?.harm > .5)
+
+export function canTestProject(memory, view, plan) {
+  if (warning(memory, view) || attention(view.contact) || view.creatures?.some(c => c.distance <= 10)) return false
+  for (const o of projectOptions(memory, view, plan)) {
+    if (suitable(assess(memory, view, o.action, false).risk, forecast(memory, view, o))) return true
   }
   return false
 }
@@ -331,24 +354,18 @@ export function choose(memory, view, focus = 'balanced') {
     }
   }
   const directed = (project || follow) && !alert && !encounter && !free && !testing
-  const rangeTest = directed && project?.goal.range && memory.reach?.summary?.plateau && !memory.reach.pending
+  const roaming = directed && memory.reach?.summary?.plateau &&
+    (project?.goal.range || project?.goal.drive === 'curiosity')
+  const rangeTest = roaming && project?.goal.range && !memory.reach.pending
   if (rangeTest) pools = rangeOptions(memory, view, pools)
   const intent = directed ? intentionInputs(plan) : []
   if (directed && spatial) {
     intent.push('destination=' + spatial.goal.id)
     if (spatial.link) intent.push('next=' + spatial.link.to)
-    // A reservoir can omit a once-observed target or timing. Offer a
-    // matching live option alongside all others on directed steps only.
-    if (spatial.link?.edit && !pools.flat().some(o => matchesLink(spatial, view, o))) {
-      const key = spatial.link.control.split('|')[0]
-      const prior = recent.at(-1)
-      if (!prior?.interrupted || prior.key !== key) {
-        for (const option of options(view, memory, {family: 'repeat', key})) {
-          if (option.key !== key || !matchesLink(spatial, view, option)) continue
-          pools.find(pool => pool[0].action.kind === option.action.kind)?.push(option)
-          break
-        }
-      }
+    // A sampled set of choices can omit an earlier timing or target.
+    if (spatial.link && !pools.flat().some(o => matchesLink(spatial, view, o))) {
+      const [option] = projectOptions(memory, view, spatial)
+      if (option) pools.find(pool => pool[0].action.kind === option.action.kind)?.push(option)
     }
   }
   // A live comparison can steer sampling among available options, never
@@ -359,21 +376,31 @@ export function choose(memory, view, focus = 'balanced') {
     option.recentlyStopped = memory.steps - row?.stoppedAt < 64
     option.rate = effectRate(row?.observed ?? row?.since)
     if (directed) option.outlook = forecast(memory, view, option)
-    if (directed && spatial) {
-      if (matchesLink(spatial, view, option)) option.fit = 'project'
-    } else if (directed && project) option.fit = relevance(memory, view, project.goal, option)
-    option.inputs = features(model, view, recent, near, visited, space, option, intent)
-    option.prediction = predict(weights, option.inputs)
     option.evidence = assess(memory, view, option.action, alert)
     const {risk, help} = option.evidence
+    if (directed && spatial) {
+      if (matchesLink(spatial, view, option) && suitable(risk, option.outlook)) option.fit = 'project'
+    } else if (directed && project) option.fit = relevance(memory, view, project.goal, option)
+    if (roaming) option.route = routeForecast(memory, view, option)
+    option.inputs = features(model, view, recent, near, visited, space, option, intent)
+    option.prediction = predict(weights, option.inputs)
     const investigate = option.evidence.inspect ? 1.15 : 0
     const protection = follow ? hazard(memory, view, option.action.kind, plan) : 0
     option.adjustment = directed ? forecastValue(plan.goal, option.outlook) : 0
+    if (option.route) {
+      const score = option.route.score
+      option.adjustment += .65 * (suitable(risk, option.outlook) ? score : Math.min(score, 0))
+    }
     const interest = option.fit && !risk && !(option.outlook?.harm > .5) ?
       (option.fit === 'project' ? .3 * (spatial.link.successes + 1) / (spatial.link.attempts + 2) :
         project.goal.drive === 'understanding' || option.fit === 'practice' ? .16 : .06) : 0
     option.score = (alert ? .35 : 1) * option.prediction.value + help - risk + investigate - protection + option.adjustment + interest
   }
+  // A goal is a testable question. On a subset of directed draws, sample
+  // a real test of its next link, just as for other experiments. Rebuild
+  // the pool each step. Free draws, other studies and alarms never enter.
+  const available = directed && spatial ? pools.flat().filter(o => o.fit === 'project') : []
+  if (available.length && draw < .5) pools = [available]
   // Keep the baseline uniform draw. Only repurpose the extra draws when
   // stationary and exploring freely. Never redirect a study or an alarm.
   const baseline = .16 + .55 / Math.sqrt(1 + model.trained / 8)
@@ -409,6 +436,8 @@ export function choose(memory, view, focus = 'balanced') {
     prediction: model.trained ? best.prediction : null, alternatives: model.trained ? alternatives : []
   }
   if (best.priorEdit) decision.priorEdit = best.priorEdit
+  if (directed && spatial) decision.projectAvailable = available.length > 0
+  if (best.route) decision.route = best.route
   if (rangeTest) decision.rangeTest = true
   if (eligible && free) decision.reserved = true
   if (best.outlook) {
@@ -433,6 +462,10 @@ export function choose(memory, view, focus = 'balanced') {
       'I felt a push. What’s behind me?' : safetyQuestion(alert, view), ...best.evidence}
   const pursuit = plan?.kind === 'paused' ? 'paused' : directed ? 'pursue' : testing ? 'study' : 'explore'
   const goal = goalBadge(plan, pursuit)
+  if (spatial && directed && best.fit !== 'project') {
+    goal.note = !spatial.link ? spatial.note : available.length ?
+      'I tried a different action this time' : 'I cannot test this step from my current view'
+  }
   if (project && directed && best.fit === 'comparison') {
     goal.note = memory.purpose.hypothesis.question
     decision.comparison = memory.purpose.hypothesis.start

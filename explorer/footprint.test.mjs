@@ -48,3 +48,39 @@ test('only recent samples within the window appear, with no terrain, coordinates
   assert.equal(note, render(points.map(([x, y, z]) => [x - 913, y, z + 274])))
   assert.deepEqual(memory, prior)
 })
+
+const mapWith = data => footprint({steps: 410, model: {start: 20}, reach: {points: [[2, 1, 0]], through: 409, ...data}})
+const forecast = {step: 398, attempts: 5, moved: 3, expansions: 1, hops: 3, score: -.1777, evidence: [287, 300, 312]}
+const summary = {from: 320, through: 409, attempts: 48, moved: 37, expanded: 0, plateau: true}
+
+test('map distinguishes recent movement from extended range and cites completed route tests and forecasts', () => {
+  const data = {summary, forecast: {...forecast, position: [66216, 0, 12345], text: 'private'},
+    trials: [{start: 21, end: 94, attempts: 6, expanded: false, signature: 'private'},
+      {start: 211, end: 211, attempts: 1, expanded: true}]}
+  const before = structuredClone(data)
+  const note = mapWith(data)
+  assert.match(note, /#Step 320.*#Step 409/)
+  assert.match(note, /48 travel attempts.*37 times.*extended my range 0 times/)
+  assert.match(note, /#Step 211.*1 travel attempt · Range extended/)
+  assert.match(note, /#Step 21\|.*#Step 94.*6 travel attempts · No extension/)
+  assert.match(note, /#Step 398.*considered 3 steps.*-0.178/)
+  assert.match(note, /first choice.*5 attempts.*3 with movement.*1 with more range/)
+  assert.match(note, /Evidence.*Journal 00003#Step 287.*#Step 300.*Journal 00004#Step 312/)
+  assert.doesNotMatch(note, /66216|12345|private/)
+  assert.deepEqual(data, before)
+})
+
+test('map limits recent trials and excludes skipped or future evidence and impossible counts', () => {
+  const trials = Array.from({length: 8}, (_, i) => ({start: 100 + i, end: 100 + i, attempts: 1, expanded: true}))
+  const note = mapWith({trials: [...trials, null, {start: 401, end: 409, attempts: 1, expanded: false},
+    {start: 409, end: 410, attempts: 1, expanded: true}, {start: 28, end: 31, attempts: 6, expanded: false}]})
+  assert.equal(note.match(/Range extended/g)?.length, 6)
+  assert.doesNotMatch(note, /#Step (100|101|401|409|28)/)
+  for (const invalid of [{step: 410}, {attempts: 0}, {moved: 6}, {expansions: -1}, {score: 1.2}, {score: 'private'},
+    {evidence: []}, {evidence: [124, 124]}, {evidence: [398]}, {evidence: [19]}, {evidence: [399]}, {hops: 0}]) {
+    assert.equal(mapWith({forecast: {...forecast, ...invalid}}), mapWith({}))
+  }
+  for (const invalid of [{through: 410}, {from: 401}, {moved: 49}, {expanded: -1}, {expanded: 'unknown'}]) {
+    assert.equal(mapWith({summary: {...summary, ...invalid}}), mapWith({}))
+  }
+})

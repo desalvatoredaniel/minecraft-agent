@@ -4,6 +4,8 @@
 import { describeScene, patternAt, recordScene } from './spatial-memory.mjs'
 import { relativeTarget } from './mobility.mjs'
 import { unfinished } from './inquiry.mjs'
+import { attention } from './perception.mjs'
+import { warning } from './survival.mjs'
 
 const round = n => +n.toFixed(4)
 const mean = xs => xs.reduce((a, b) => a + b, 0) / Math.max(xs.length, 1)
@@ -174,9 +176,11 @@ function links(s) {
   return graph
 }
 
-export function imagine(memory, view) {
+const linkPlan = (s, link) => ({link, pattern: s.concepts.find(c => c.id === link.to)?.key})
+
+export function imagine(memory, view, available = undefined) {
   const s = memory.projects
-  if (!s || s.returns.length < 24) return []
+  if (!s || s.returns.length < 24 || warning(memory, view) || attention(view.contact ?? view.creatures?.[0])) return []
   const current = ids(s, view)
   const graph = links(s)
   const previous = new Set(s.history.filter(h => memory.steps - h.end < 192).map(h => routeKey(h.route)))
@@ -186,6 +190,10 @@ export function imagine(memory, view) {
     const next = new Map()
     for (const path of frontier) for (const edge of graph.get(path.node) ?? []) {
       if (current.includes(edge.to) || path.route.some(e => e.to === edge.to)) continue
+      // Filter before merging paths. A better historical score for a
+      // missing control must not hide a usable way to the same pattern.
+      // Only the first step needs to be possible in the current scene.
+      if (depth === 1 && available && !available(linkPlan(s, edge))) continue
       const weight = path.weight * edge.weight
       if (weight < .015) continue
       const route = [...path.route, edge]
@@ -197,7 +205,7 @@ export function imagine(memory, view) {
     for (const {node, route, weight} of frontier) {
       const c = s.concepts.find(c => c.id === node)
       if (c.samples < 3 || c.preference <= .01 || previous.has(routeKey(route))) continue
-      const prior = s.history.filter(p => p.target === node)
+      const prior = s.history.filter(p => p.target === node && p.attempts !== 0)
       const successes = prior.filter(p => p.outcome === 'Reached').length
       const novelty = (successes + 2) / (prior.length + 2)
       const path = routeKey(route)
@@ -220,24 +228,25 @@ export function imagine(memory, view) {
   return shortlist
 }
 
-export function proposeProjects(memory, view) {
+export function proposeProjects(memory, view, available = undefined) {
   const s = memory.projects
   if (!s || s.active || memory.steps < (s.retry ?? 0) || s.returns.length < 24) return []
-  s.plans = imagine(memory, view)
+  s.plans = imagine(memory, view, available)
   s.retry = memory.steps + (s.plans.length ? 32 : 12)
   return s.plans
 }
 
 // Only a fresh, supported proposal may enter the checkpoint. Rebuild
 // its steps locally, never merge a completion into goals or measurements.
-export function startProject(memory, view, index, source) {
+export function startProject(memory, view, index, source, available = undefined) {
   const s = memory.projects
   const proposed = Number.isSafeInteger(index) && s?.plans[index]
   if (!proposed || s.active || !Number.isSafeInteger(view.day)) return false
-  const plan = imagine(memory, view).find(p => routeKey(p.route) === routeKey(proposed.route))
+  const plan = imagine(memory, view, available).find(p => routeKey(p.route) === routeKey(proposed.route))
   if (!plan) return false
   s.active = {...plan, source: source === 'qwen3:8b' ? source : 'local evidence',
-    day: view.day, start: memory.steps + 1, index: 0, last: memory.steps + 1, steps: [], misses: 0}
+    day: view.day, start: memory.steps + 1, index: 0, last: memory.steps + 1, steps: [],
+    attempts: 0, unavailable: 0, misses: 0}
   return true
 }
 
@@ -253,8 +262,8 @@ export function projectGoal(memory, view, focus, paused) {
   const note = paused ? 'I paused to respond to my surroundings' :
     !available ? 'I am looking for the starting pattern ' + link.from :
       'I saw ' + link.from + '. My next test is ' + link.to + ' using the action from step ' + link.step
-  return {kind: paused ? 'paused' : 'imagine', goal, step: link.step, note, link: available ? link : undefined,
-    pattern: s.concepts.find(c => c.id === link.to)?.key}
+  return {kind: paused ? 'paused' : 'imagine', goal, step: link.step, note,
+    ...(available && !paused ? linkPlan(s, link) : {})}
 }
 
 export function matchesLink(plan, view, option) {
@@ -287,27 +296,39 @@ export function breakProjects(memory, resume = false) {
   if (s.active) finish(s, s.active, s.through, 'Interrupted')
 }
 
-function advance(s, row, choice, from, seen, edits, action, interrupted, hurt) {
+function advance(s, row, choice, from, seen, edits, before, interrupted, hurt) {
   const p = s.active
   if (!p) return
   const selected = choice.goal?.id === 'project/' + p.target && choice.goal.start === p.start
   const edge = p.route[p.index]
-  const aimed = selected && choice.goal.pursuit === 'pursue' && action === edge.control &&
-    from.some(c => c.id === edge.from) && !from.some(c => c.id === edge.to)
-  if (aimed && !interrupted && !hurt) {
-    if (seen.some(c => c.id === edge.to) && (!edge.edit || edits.has(edge.to))) {
-      p.steps.push(row.step)
-      p.index++
-      p.last = row.step
-      p.misses = 0
-    } else p.misses++
+  if (selected && choice.goal.pursuit === 'pursue' && !interrupted && !hurt) {
+    const available = choice.decision?.projectAvailable
+    if (typeof available === 'boolean') p.unavailable = available ? 0 : (p.unavailable ?? 0) + 1
+    // Old decisions lack availability data. Recheck the exact projection
+    // in either case, since equal control keys can describe different faces.
+    const marked = available === undefined || (available && choice.decision.investigation === 'project')
+    if (marked && from.some(c => c.id === edge.from) && !from.some(c => c.id === edge.to) &&
+        matchesLink(linkPlan(s, edge), before, choice)) {
+      p.attempts = (p.attempts ?? 0) + 1
+      p.unavailable = 0
+      if (seen.some(c => c.id === edge.to) && (!edge.edit || edits.has(edge.to))) {
+        p.steps.push(row.step)
+        p.index++
+        p.last = row.step
+        p.misses = 0
+      } else p.misses++
+    }
   }
+  const stalled = p.unavailable >= 8 || p.misses >= 4 || row.step - p.last >= 96 ||
+    row.step - p.start >= 1024 || row.day - p.day >= 3
   const outcome = hurt || row.interrupted ? 'Interrupted' : p.index === p.route.length ? 'Reached' :
-    p.misses >= 4 || row.step - p.last >= 96 || row.step - p.start >= 1024 || row.day - p.day >= 3 ? 'Inconclusive' : undefined
+    stalled ? 'Inconclusive' : undefined
   if (selected) {
     row.goal = {...choice.goal, progress: p.index}
     if (outcome) Object.assign(row.goal, {success: outcome === 'Reached', outcome: outcome === 'Reached' ?
-      'I observed each subgoal and reached ' + p.target + '.' : 'I paused this project without confirming the whole path.'})
+      'I observed each subgoal and reached ' + p.target + '.' : p.unavailable >= 8 ?
+        'I set this aside after eight checks without a way to try the next step.' :
+        'I paused this project without confirming the whole path.'})
   }
   if (outcome) finish(s, p, row.step, outcome)
   return outcome === 'Reached' ? p.steps.slice() : undefined
@@ -331,7 +352,7 @@ export function recordProject(memory, before, choice, row, after) {
   }
   if (hurt && Number.isFinite(row.reward)) evaluate(s, row.step, row.reward, true)
   if (interrupted || hurt) {
-    advance(s, row, choice, from, [], new Map(), action, true, hurt)
+    advance(s, row, choice, from, [], new Map(), before, true, hurt)
     if (hurt || !after) breakProjects(memory)
     else if (row.step - (s.lastSample ?? 0) > 24) s.visits = []
     compact(s)
@@ -345,7 +366,7 @@ export function recordProject(memory, before, choice, row, after) {
   const edits = observePatterns(memory.spatial, after, appeared, row.step, choice.action?.target)
   transition(s, from, appeared, action, row.step, false, edits)
   const project = s.active
-  const steps = advance(s, row, choice, from, appeared, edits, action, false, false)
+  const steps = advance(s, row, choice, from, appeared, edits, before, false, false)
   const revisited = revisit(s, after, seen, row.step)
   for (const c of seen) {
     const complete = project?.target === c.id && steps

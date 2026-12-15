@@ -81,19 +81,36 @@ function imagination(plans) {
   return page('Imagination', lines)
 }
 
-function activeProject(p) {
+// Earlier checkpoints did not count directed tests. Keep those entries
+// readable without assigning a zero to an unknown number of attempts.
+function tests(p, through) {
+  let elapsed = through - p.start + 1
+  const parts = []
+  if (count(p.attempts) && p.attempts >= p.index && p.attempts <= elapsed) {
+    parts.push(quantity(p.attempts, 'measured test'))
+    elapsed -= p.attempts
+  }
+  if (count(p.unavailable) && p.unavailable <= elapsed && p.unavailable <= 8 &&
+      (p.unavailable < 8 || p.outcome === 'Inconclusive') && !(p.outcome === 'Reached' && p.unavailable)) {
+    parts.push(quantity(p.unavailable, 'consecutive project decision') + ' without a usable action')
+  }
+  return parts.length ? ' · ' + parts.join(' · ') : ''
+}
+
+function activeProject(p, through) {
   if (!p) return page('Active projects', ['I have no active project. See [[Mind/Ambitions|other questions]].'])
   return page('Active projects', ['## My aim', '', (p.route.at(-1).edit ? 'Recreate ' : 'Reach ') + concept(p.target) + ' · Preference when chosen ' +
     signed(p.preference) + '. ' + sources.get(p.source) + ' Day ' + p.day + ' · ' + stepLink(p.start), '',
   '## My next question', '', 'Can I reach ' + concept(p.route[p.index].to) + ' from ' + concept(p.route[p.index].from) +
-    '? I have passed ' + p.index + ' of ' + quantity(p.route.length, 'stage') + '.', '', ...route(p, true), '',
+    '? I have passed ' + p.index + ' of ' + quantity(p.route.length, 'stage') + tests(p, through) + '.', '', ...route(p, true), '',
   'I check each result against what actually happens. [[Mind/Spatial memory|Spatial memory]] · [[Mind/Skills|Skills]]'])
 }
 
 function ambitions(active, history, credits) {
   const lines = [active ? 'I am working toward ' + concept(active.target) + '. See [[Mind/Active projects|my current subgoal]].' :
     'I have no active target.', '', '## Earlier projects', '']
-  for (const p of history) lines.push('- Day ' + p.day + ' · ' + concept(p.target) + ' · ' + p.outcome + ' · ' + span(p.start, p.end))
+  for (const p of history) lines.push('- Day ' + p.day + ' · ' + concept(p.target) + ' · ' + p.outcome + ' · ' +
+    span(p.start, p.end) + tests(p, p.end))
   if (!history.length) lines.push('No earlier projects recorded.')
   lines.push('', '## Earlier choices I revisited', '', 'I compare later outcomes with my average at the time. ' +
     'These associations help me weigh future plans. They do not change rewards or establish cause.', '')
@@ -150,6 +167,6 @@ export function projectPages(memory) {
     'Mind/Concepts.md': conceptsPage(list),
     'Mind/Imagination.md': imagination(plans),
     'Mind/Long-term ambitions.md': ambitions(active, history, credits),
-    'Mind/Active projects.md': activeProject(active)
+    'Mind/Active projects.md': activeProject(active, memory.steps)
   }
 }

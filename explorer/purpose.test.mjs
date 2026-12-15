@@ -261,3 +261,42 @@ test('range evidence leaves the observed reward and saved training return unchan
   assert.equal(observed.reward, baseline.reward)
   assert.deepEqual(m.model, prior.model)
 })
+
+test('learned route estimates affect competing directed choices, never a reserved draw or the training reward', () => {
+  const m = {...newMemory(71), reach: undefined, routes: undefined, purpose: undefined}
+  const end = {...view, pos: [2.5, 1, .5]}
+  function observe(before, after, direction) {
+    const key = direction === 'forward' ? 'walk · dry, open view' : 'walk back · dry, open view'
+    const row = {step: ++m.steps, day: 1, kind: 'walk', key, effect: before !== after, changes: [],
+      reward: .125, decision: {focus: 'balanced'}}
+    recordPurpose(m, before, {key, action: {kind: 'walk', direction}, decision: row.decision}, row, after)
+    assert.equal(row.reward, .125)
+  }
+  for (let i = 0; i < 96; i++) observe(view, view, 'back')
+  observe(view, end, 'forward')
+  observe(end, view, 'back')
+  for (let i = 0; i < 50; i++) observe(view, view, 'back')
+  assert.ok(m.reach.summary.plateau)
+  m.purpose.sinceFree = 3
+  assert.equal(choose(m, view).decision.route, undefined)
+  m.purpose.sinceFree = 0
+  // With equal predicted values and a working estimate for a departure,
+  // the remembered opening can win over an observed dead end.
+  m.model.trained = 40
+  const trials = Array.from({length: 48}, () => choose(m, view))
+  const guided = trials.filter(c => c.decision.rangeTest && !c.decision.exploring)
+  assert.ok(guided.length > 0)
+  for (const c of guided) {
+    assert.equal(c.key, 'walk · dry, open view')
+    assert.ok(c.decision.route.score > 0)
+    assert.deepEqual(c.decision.route.evidence, [97])
+  }
+  const example = guided[0]
+  const copy = structuredClone(m)
+  delete copy.routes
+  const observed = learn(m, view, example, 'Held movement controls', end)
+  const ordinary = learn(copy, view, example, 'Held movement controls', end)
+  assert.equal(m.reach.forecast.step, observed.step)
+  assert.equal(observed.reward, ordinary.reward)
+  assert.deepEqual(m.model, copy.model)
+})

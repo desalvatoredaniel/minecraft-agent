@@ -260,6 +260,7 @@ export function openVault(root, recall = undefined, daily = false) {
     const signature = [Math.floor(memory.steps / 12), state.active?.start, state.active?.progress, state.hypothesis?.start,
       state.hypothesis?.trials.length, state.today?.day, memory.goals?.active?.start,
       plans?.active?.start, plans?.active?.index, closed?.end, closed?.outcome, credit?.end, credit?.target,
+      plans?.active?.attempts, plans?.active?.unavailable, memory.reach?.trials?.at(-1)?.end,
       plans?.plans?.length, memory.spatial?.revisions?.at(-1)?.step].join('/')
     if (lastMind === signature) return
     try {

@@ -103,6 +103,50 @@ test('reach uses a bounded history and never stores invalid positions', () => {
   })
 })
 
+test('pacing long enough to evict every recent point does not turn a prior visit into an expansion', () => {
+  const {m, loop, step} = session()
+  step(pose(9, 0))
+  loop(750)
+  assert.equal(m.reach.points.length, 512)
+  assert.deepEqual(m.reach.earlier['9,4,0'], [9, 4, 0])
+  m.reach = JSON.parse(JSON.stringify(m.reach))
+  step(pose(9, 0))
+  assert.equal(m.reach.summary.expanded, 0)
+  step(pose(11, 0))
+  assert.equal(m.reach.summary.expanded, 1)
+  for (let i = 0; i < 1600; i++) step(pose(20 + i, 0))
+  assert.equal(Object.keys(m.reach.earlier).length, 1024)
+})
+
+test('a stationary sound check pauses a range test. A sighting or intervening travel breaks the link', () => {
+  for (const cause of ['heard', 'sight', 'moved', 'safety']) {
+    const {m, loop} = session()
+    loop(108)
+    const start = pose(0, 0)
+    const turn = {action: {kind: 'turn'}, key: 'turn 90°', goal: {start: 109}}
+    recordReach(m, start, turn, {step: 109, decision: {rangeTest: true}, effect: true}, start)
+    const decision = {encounter: true, contact: {source: cause === 'sight' ? 'sight' : 'heard'}, safety: cause === 'safety'}
+    recordReach(m, start, turn, {step: 110, decision, effect: true}, cause === 'moved' ? pose(1, 0) : start)
+    assert.equal(m.reach.pending?.start, cause === 'heard' ? 109 : undefined)
+    assert.equal(m.reach.summary.through, 108)
+    assert.equal(m.reach.trials.length, 0)
+  }
+})
+
+test('failed openings rotate locally and a successful or differently oriented opening remains testable', () => {
+  const {m, loop} = session()
+  loop(108)
+  const a = {key: 'turn 90°', action: {kind: 'turn'}}
+  const b = {key: 'turn 45°', action: {kind: 'turn'}}
+  const at = {...pose(0, 0), yaw: 90}
+  m.reach.trials.push({signature: a.key + '|-', facing: 2, from: at.pos, expanded: false})
+  assert.deepEqual(rangeOptions(m, at, [[a, b]]), [[b]])
+  assert.deepEqual(rangeOptions(m, {...at, yaw: 180}, [[a, b]]), [[a, b]])
+  assert.deepEqual(rangeOptions(m, {...at, pos: [0, 9, 0]}, [[a, b]]), [[a, b]])
+  m.reach.trials[0].expanded = true
+  assert.deepEqual(rangeOptions(m, at, [[a, b]]), [[a, b]])
+})
+
 test('completed tests make room for a different opening without picking a direction or blocking the last option', () => {
   const {m, loop, step} = session()
   loop(140)

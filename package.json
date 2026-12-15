@@ -1,19 +1,52 @@
 {
-  "name": "astra-jev-minecraft",
+  "name": "first-contact-explorer",
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "test": "node --test",
-    "probe": "node probe.mjs",
-    "postinstall": "node patch-pathfinder.mjs && node prepare-viewer.mjs"
+    "start": "node explorer/run.mjs",
+    "film": "node explorer/film.mjs",
+    "reflect": "node explorer/reflect.mjs",
+    "queue": "node explorer/studio.mjs queue",
+    "connect": "node explorer/studio.mjs connect",
+    "disconnect": "node explorer/studio.mjs disconnect",
+    "publish": "node explorer/studio.mjs publish",
+    "test": "node --test explorer/*.test.mjs",
+    "check:world": "node explorer/check-world.mjs",
+    "check:site": "node explorer/check-site.mjs",
+    "capture": "node explorer/cast.mjs",
+    "live": "node explorer/live.mjs",
+    "embed": "node explorer/live.mjs embed",
+    "site:build": "node explorer/site.mjs",
+    "site:sync": "node explorer/sync.mjs",
+    "check:audio": "node explorer/check-audio.mjs",
+    "check:live": "node explorer/check-live.mjs",
+    "lint": "eslint explorer watch site",
+    "typecheck": "tsc --noEmit --allowJs --checkJs --skipLibCheck --target es2022 --module nodenext explorer/*.mjs watch/*.js site/*.js"
   },
   "dependencies": {
-    "canvas": "^3.2.3",
-    "minecraft-assets": "^1.19.0",
-    "mineflayer": "latest",
-    "mineflayer-pathfinder": "latest",
-    "prismarine-viewer": "latest",
-    "vec3": "latest"
+    "@ffmpeg-installer/ffmpeg": "1.1.0",
+    "@fontsource-variable/dm-sans": "5.3.1",
+    "@fontsource-variable/pixelify-sans": "5.3.1",
+    "mineflayer": "4.39.0",
+    "playwright-core": "1.66.0",
+    "prismarine-viewer": "1.33.0",
+    "three": "0.128.0",
+    "vec3": "0.2.0",
+    "ws": "8.23.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.4",
+    "@types/three": "0.128.0",
+    "@types/ws": "8.18.2",
+    "eslint": "9.39.4",
+    "globals": "14.0.0",
+    "prismarine-item": "1.18.0",
+    "prismarine-windows": "2.10.0",
+    "prismarine-world": "3.7.0",
+    "typescript": "5.9.3"
   }
 }

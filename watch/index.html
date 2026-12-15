@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111614">
+  <title>Pip’s world</title>
+  <link rel="icon" href="/pip.svg">
+  <link rel="stylesheet" href="/watch.css">
+  <script type="module" src="/watch.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="book" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1-2-2zm0 14a2 2 0 0 1 2-2h12M9 3v14"/></symbol>
+    <symbol id="up-right" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M11 3a9 9 0 1 0 10 11 8 8 0 0 1-10-11Z"/></symbol>
+    <symbol id="follow" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 21c0-4.1 3-6.5 7-6.5s7 2.4 7 6.5M3 8V3h5m8 0h5v5"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3.2"/></symbol>
+    <symbol id="map" viewBox="0 0 24 24"><path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2ZM9 3v16m6-14v16"/></symbol>
+    <symbol id="audible" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13-1a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="silent" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13 1 5 5m0-5-5 5"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="collapse" viewBox="0 0 24 24"><path d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/></symbol>
+    <symbol id="pin" viewBox="0 0 24 24"><path d="m15 3 6 6-2 1-4 4v4l-9-9h4l4-4zM10 14l-7 7"/></symbol>
+    <symbol id="bag" viewBox="0 0 24 24"><path d="M5 10a7 7 0 0 1 14 0v10H5zM9 4V2h6v2M8 20v-7h8v7M10 9h4"/></symbol>
+    <symbol id="walk" viewBox="0 0 24 24"><circle cx="14" cy="4" r="1.7"/><path d="m5 12 2-3 5-1 3 4h4m-7-4-2 6 4 2 1 5m-5-7-2 5-4 2"/></symbol>
+    <symbol id="jump" viewBox="0 0 24 24"><path d="M12 17V4m-6 6 6-6 6 6M5 21h14"/></symbol>
+    <symbol id="turn" viewBox="0 0 24 24"><path d="M5 20v-6c0-4 2-6 6-6h9m-5-5 5 5-5 5"/></symbol>
+    <symbol id="swim" viewBox="0 0 24 24"><path d="M2 9q3-3 5 0t5 0 5 0 5 0M2 15q3-3 5 0t5 0 5 0 5 0"/></symbol>
+    <symbol id="mine" viewBox="0 0 24 24"><path d="M4 20 16 8M7 4c7-2 15 6 13 13L7 4Zm8 1 2-2 4 4-2 2"/></symbol>
+    <symbol id="place" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5Zm0 0 9 5 9-5m-9 5v10"/></symbol>
+    <symbol id="craft" viewBox="0 0 24 24"><path d="M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h6v6h-6z"/></symbol>
+    <symbol id="pickup" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 15v5h16v-5"/></symbol>
+    <symbol id="use" viewBox="0 0 24 24"><path d="M5 3l15 9-7 1-4 7zM14 14l5 6"/></symbol>
+    <symbol id="attack" viewBox="0 0 24 24"><path d="M12 2l3 6 6-2-3 6 4 4-7 1-3 5-3-6-7 1 4-6-3-5 6 2z"/></symbol>
+    <symbol id="bubble" viewBox="0 0 24 24"><path d="M9 18H7a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-4l-5 3zM8 11h.01m4 0h.01m4 0h.01"/></symbol>
+  </svg>
+
+  <header>
+    <img src="/pip.svg" width="41" height="41" alt="">
+    <h1>Pip’s world</h1>
+    <span id="status" role="status">Connecting</span>
+    <div class="clock"><svg><use id="sky" href="#sun"/></svg><span id="day">Day —</span><span id="time">--:--</span></div>
+    <a class="notebook" href="obsidian://open?vault=Minecraft%20Field%20Notes&amp;file=First%20Contact%2FThinking" title="Open Thinking in the Minecraft Field Notes vault">
+      <svg><use href="#book"/></svg><span>Open Obsidian</span><svg><use href="#up-right"/></svg>
+    </a>
+  </header>
+  <main>
+    <section class="left" aria-label="Live Minecraft view">
+      <div id="stage" data-mode="follow">
+        <canvas id="world" aria-label="3D view of Pip’s Minecraft world"></canvas>
+        <canvas id="trail" hidden aria-label="Recent areas Pip has visited, north up"></canvas>
+        <div id="crosshair" aria-hidden="true"></div>
+        <div class="stage-top">
+          <div class="switch" role="group" aria-label="Camera">
+            <button data-camera="follow" aria-pressed="true" title="Drag to orbit, scroll to zoom, double-click to reset"><svg><use href="#follow"/></svg>Follow</button>
+            <button data-camera="eyes" aria-pressed="false"><svg><use href="#eye"/></svg>Pip’s eyes</button>
+            <button data-camera="trail" aria-pressed="false"><svg><use href="#map"/></svg>Trail</button>
+          </div>
+          <button id="expandButton" title="Full screen" aria-label="Full screen"><svg><use href="#expand"/></svg></button>
+        </div>
+        <div id="soundPanel">
+          <button id="soundButton" aria-label="Game sound" aria-pressed="false" aria-keyshortcuts="M" title="Turn on game sound (M)"><svg><use href="#silent"/></svg></button>
+          <div class="volume"><input id="volume" type="range" min="0" max="100" value="0" aria-label="Game volume"></div>
+        </div>
+        <div id="banner"><img src="/pip.svg" width="58" height="58" alt=""><span>Connecting to Pip…</span></div>
+        <div id="broadcast">
+          <div class="station"><img src="/pip.svg" alt=""><b>Pip</b><span id="castDay"></span><span id="castTime"></span></div>
+          <div class="subtitle"><div id="castContact" hidden></div><b id="castLabel"></b><div id="castQuestion"></div><div id="castResult"></div></div>
+        </div>
+        <div id="contact" hidden></div>
+        <div id="caption"></div>
+        <div id="playerHud" role="group" aria-label="Pip’s player status" hidden>
+          <canvas id="meters" width="900" height="166" aria-hidden="true"></canvas>
+          <div id="health" role="meter" aria-label="Health" aria-valuemin="0" aria-valuemax="20"></div>
+          <div id="food" role="meter" aria-label="Food" aria-valuemin="0" aria-valuemax="20"></div>
+          <ol id="hotbar" aria-label="Hotbar"></ol>
+        </div>
+        <div class="stage-bottom">
+          <div class="coordinates"><span>X <b id="x">—</b></span><span>Y <b id="y">—</b></span><span>Z <b id="z">—</b></span><span id="wet" hidden>In water</span></div>
+        </div>
+      </div>
+      <div id="fallback" hidden>3D viewing needs WebGL. Showing the live trail instead.</div>
+      <section class="inventory">
+        <h2><svg><use href="#bag"/></svg>Inventory <span id="count"></span></h2>
+        <ul id="items"></ul>
+      </section>
+      <section id="finding" hidden>
+        <div class="topline"><h2>Latest finding</h2><a href="obsidian://open?vault=Minecraft%20Field%20Notes&amp;file=First%20Contact%2FQuestions">Questions <svg><use href="#up-right"/></svg></a></div>
+        <strong id="findingQuestion"></strong>
+        <p id="findingText"></p>
+      </section>
+    </section>
+    <aside aria-label="Pip’s decision journal">
+      <div class="topline">
+        <h2><svg><use href="#bubble"/></svg>Pip’s thoughts</h2>
+        <button id="hold" title="Keep this thought on screen while Pip continues" disabled><svg><use href="#pin"/></svg><span>Hold</span></button>
+      </div>
+      <section class="thought">
+        <div class="action"><svg><use id="verb" href="#walk"/></svg><span id="action">Waiting for Pip</span><span id="step"></span></div>
+        <div id="purpose" hidden>
+          <a href="obsidian://open?vault=Minecraft%20Field%20Notes&amp;file=First%20Contact%2FGoals"><span id="goalStatus"></span> <svg><use href="#up-right"/></svg></a>
+          <strong id="goalName"></strong>
+          <span id="goalNext"></span>
+        </div>
+        <div id="study" hidden></div>
+        <div id="grid" hidden></div>
+        <h3 id="question">What will I try next?</h3>
+        <p id="reason">Pip’s observations will appear here.</p>
+        <button id="inspect" hidden title="See the predictions behind this choice"><span id="method"></span><span id="forecast"></span><svg><use href="#up-right"/></svg></button>
+        <div id="outcome" hidden></div>
+      </section>
+      <section class="activity">
+        <div class="topline">
+          <h2>Recent activity</h2>
+          <a id="journal" href="obsidian://open?vault=Minecraft%20Field%20Notes&amp;file=First%20Contact%2FDiscoveries">Discoveries <svg><use href="#up-right"/></svg></a>
+        </div>
+        <ol id="history" aria-label="Choose a step to review it"></ol>
+      </section>
+    </aside>
+  </main>
+  <dialog id="model" aria-labelledby="model-title">
+    <form method="dialog"><button aria-label="Close">×</button></form>
+    <div class="eyebrow" id="example"></div>
+    <h2 id="model-title">How Pip chose</h2>
+    <p id="policy"></p>
+    <div id="estimates"></div>
+    <p id="confidence"></p>
+    <p class="explanation">The network starts with no game knowledge. It learns from movement, new places and objects, changes it can verify, and health loss. A score estimates progress over three actions. Predictions can be wrong.</p>
+    <a href="obsidian://open?vault=Minecraft%20Field%20Notes&amp;file=First%20Contact%2FLearning"><svg><use href="#book"/></svg>Learning journal <svg><use href="#up-right"/></svg></a>
+  </dialog>
+</body>
+</html>

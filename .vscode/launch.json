@@ -1,0 +1,12 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "First Contact • Explore",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/explorer/run.mjs",
+      "console": "integratedTerminal"
+    }
+  ]
+}

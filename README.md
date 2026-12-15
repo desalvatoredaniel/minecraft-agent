@@ -1,110 +1,152 @@
-# Astra and JEV Minecraft agent
+# First Contact · Pip
 
-This project uses GPT-6 Astra or GPT-5.6 Sol to plan and JEV to select player actions in Minecraft Java 1.16.5. It uses the official vanilla server and Mineflayer. A read-only Java sensor can report the exact dragon head position. It does not change game rules or entity state. Each selected action is sent to the game through the normal player protocol.
+Pip explores one persistent Minecraft Java world, learns from the feedback it receives and leaves a record of its experiments in Obsidian. The [public spectator page](https://danieldesalvatore.com/pip/) has an event timeline, a discovery index and [a diary at sunrise](https://danieldesalvatore.com/pip/#diary). All action selection and training run locally.
 
-## Latest verified result
+## Start a session
 
-The latest run, `nether-final-08`, completed in **8 minutes 43.300 seconds**. The previous video took 14 minutes 31.800 seconds. The new run was 40% shorter. The End combat stage took 152 seconds instead of 332 seconds. Dragon flight and landing times can vary between runs.
-
-The agent started with an empty inventory in a fresh Survival/Peaceful world. Astra planned and JEV selected the actions. It used the Nether for travel, killed the dragon with six bed explosions on the first landing, and reached the exit with full health and no deaths. There was no restart, source change, or operator repair during the run.
-
-The run used 131 JEV decisions and 35 Astra calls. All 17 run checks, eight route/camera/screen checks, and 29 local tests passed. The full earlier video and action log were reviewed before the local tests and new recording.
-
-Camera control uses continuous turns, with a limit of 240 degrees per second on each axis and acceleration of 960 degrees per second squared. A hidden native Minecraft client renders the game without desktop input. The capture includes health, hunger, hotbar, held items, inventory, crafting, and native animations.
-
-The video is 960 × 540 at 20 frames per second, without audio. A translucent full-width top banner uses Menlo and shows the model names, elapsed time in milliseconds, XYZ coordinates, planner objective, and selected action. These labels use recorded responses and game events.
-
-**Recordings and generated evidence remain local and are excluded from Git.** The local video is `runs/nether-final-08/full-playthrough-banner.mp4`. Its verification, timing comparison, and action log are in the same run directory. This repository contains the code, tests, build scripts, and route data. It does not include Minecraft binaries, downloaded runtimes, saved worlds, or credentials.
-
-## Credentials
-
-Model calls obtain the OpenRouter key from Google Secret Manager and keep it in process memory. The current scripts refer to the original deployment's project and secret name; these names are not credentials. Configure those references for your own project in `model-relay.mjs` and `models.mjs`. For the relay, authenticate with Google application default credentials, grant access to the secret, and set `MODEL_RELAY=http://127.0.0.1:3099` when starting the agent. Do not place keys in source files or run logs.
-
-The native renderer and launch scripts were developed on macOS. Runtime paths and local server settings must be configured for another machine. Historical review notes describe earlier versions; use the current code and the result above for the latest behavior.
-
-## Game settings
-
-- Seed: `8398967436125155523`
-- Mode: Survival
-- Difficulty: Peaceful for this recording
-- Verified active End portal center: `-1130, 34, 856`
-- Main server: `127.0.0.1:25576`
-- Native display: hidden read-only Minecraft client
-- Status: `http://127.0.0.1:3078`
-
-The selected seed has a village, three supply chests with 21 obsidian, and a naturally active End portal. The route uses the Nether as a travel shortcut and requires entry and exit before combat. It does not need blaze rods. This is a useful speedrun seed, not proof of the easiest possible seed. The route was surveyed in a separate test world. Final-run placements and movement use normal player interactions.
-
-## Model roles
-
-The planner sets the current objective, item targets, and a travel waypoint. JEV selects one available action from current game observations. Actions include travel, mining one block, collecting a drop, crafting, opening a chest, eating, sleeping, and combat interactions. Mineflayer handles the movement path and game protocol. This is structured-state control, not control from screenshots or individual key presses. The models can see blocks in loaded chunks. Known seed coordinates are supplied.
-
-Model IDs:
-
-- `openai/gpt-6-astra` (default) or `openai/gpt-5.6-sol` (`PLANNER_MODEL`), through `/api/v1/chat/completions`
-- `typesafe/jev-1.13`, through `/api/alpha/decisions`
-
-The key is loaded into process memory from Google Secret Manager. The general `OPENROUTER_API_KEY` environment variable is ignored to prevent use of an unrelated key. The key is not written to run logs.
-
-## Files and evidence
-
-`runs/<run>/events.jsonl` stores the requests, model responses, selected actions, game results, and completion events. `status.json` stores current progress. A `victory.json` file requires dragon-death evidence and the exit-portal event. Death evidence is either the kill advancement or server-supplied zero health with the dragon dying phase. The Java 1.16.5 exit event uses numeric reason 4. Final review must also check the world DragonFight state and the video. Bed kills can omit the kill advancement.
-
-New recordings use the official Minecraft Java 1.16.5 client. A read-only local protocol mirror sends the game state to this client. The video includes native entity models, textures, movement, digging and hand animations, the hotbar, held item, health, hunger, air, and dragon health. Capture is 960 × 540 at 20 frames per second, without audio. The window is hidden; focus and cursor control are disabled. Capture reads the game frame buffer, not the desktop. The older `recorded-06` video used Prismarine Viewer and a custom HUD.
-
-The `combat-lab` directory is a separate test server. It can use prepared items and positions to test combat code. A combat-lab result does not qualify as a full Survival run.
-
-## Start a run
-
-Install dependencies with `npm install`. Start `server/server.jar` from the `server` directory with a compatible Java runtime. The installed Minecraft Java runtime works for this server.
-
-Use `./start-server.sh` to start the main server with its read-only sensor. For a fresh recording, first choose an unused world name in `server/server.properties`. Use a new log directory with the same name. Start the agent from this directory:
+Use Node.js 22 or later, Java 17 and a legally obtained vanilla Java Edition 1.16.5 server. Put the server at `server/server.jar`. The launcher checks for your existing EULA acceptance in `server/eula.txt`. Set `MC_JAVA_HOME` to the JDK home if Java is outside the Homebrew OpenJDK 17 location and your PATH. Install Chrome for the local camera, site checks and video rendering. The pinned npm dependencies include FFmpeg.
 
 ```sh
-node optimization/nether/freeze-run.mjs NEW_RUN
-PLANNER_MODEL=openai/gpt-6-astra RUN_ID=NEW_RUN \
-NATIVE_VIEW=1 WAIT_NATIVE=1 NATIVE_RECORD=1 \
-DRAGON_SENSOR_URL=http://127.0.0.1:3093 node nether-agent.mjs
+npm ci
+npm start
 ```
 
-When the local mirror is listening on port 25578, start `python3 native-client/launch.py`. The agent waits for the hidden client and recorder before the first action. The native client uses an isolated game directory. It does not change the user's Minecraft settings. The recorder stops after the exit portal event. To stop a test at an action boundary, create `runs/NEW_RUN/stop`. Wait for `full-playthrough.mp4.finished.json` before closing the native client.
+The VS Code launcher is **First Contact • Explore**. The offline Survival server binds only to `127.0.0.1:25589` on Easy with monsters enabled. Keep it private. A matching local client can join under a different name, which can influence Pip's experiments. Use `npm start -- --steps 20` for a bounded run. Ctrl+C saves and exits. Restarting resumes the world and notebook. If Java exits or the machine shuts down, restart Pip and any separate publishing processes.
 
-The native client dependencies are installed with `python3 native-client/install.py`; build the display and capture adapter with `./native-client/build.sh`. The supplied launch script uses its local Java 17 runtime. Model access requires available OpenRouter credit.
+Open the [local spectator](http://127.0.0.1:3078/) to follow Pip’s goal, questions, predictions and results. The spectator shows a reconstructed view with health, food and hotbar. Game sounds are synthesized from events. The camera uses no microphone, webcam or desktop capture.
 
-A new log directory alone does not reset the world. Stop the server, choose a new unused `level-name`, and start it again with the same seed. Keep the old world as evidence.
+The broadcast shows a short notice while Pip is respawning. At dawn it shows the previous day’s experiment, surprise and practice counts for 12 seconds. The encoder opens a private `/cast` page on the running spectator. A single local WebSocket carries binary video to FFmpeg. Only the uploader sees the YouTube credential. Restart the spectator after updating its camera routes.
 
-Run `node --test evidence.test.mjs native-mirror.test.mjs optimization/*.test.mjs optimization/pass-2/policy.test.mjs optimization/nether/*.test.mjs` to check completion events, native packets, action policy, and pathfinder cancellation. Live server tests remain necessary for movement, crafting, combat, and recording.
+## How Pip learns
 
-## Sources
+Open `First Contact/Mind/Map.md` in the private vault to see the last 512 settled, voluntary observations. The map shows a 21 by 21 window centered on the latest sample. Heights share a cell on the page. Pip compares all three dimensions internally. An empty cell means unknown. Editing the display cannot teach Pip a route.
 
-- [Official TypeSafe introduction and Doom demo](https://typesafe.ai/blog/introducing-system-one-models-and-jev): structured game state, typed decisions, and a real-time action loop.
-- [JEV Minecraft demo](https://www.reddit.com/r/accelerate/comments/1whk9oy/new_typesafe_ai_jev_model_playing_minecraft_wip/): the author describes JEV choices through Mineflayer.
-- [Minecraft demo source](https://github.com/ellistev/typesafe-minecraft-demo): both bounded direct actions and earlier batch actions are documented.
-- [Mario example](https://github.com/fhshaik/typesafe-mario): structured observations and a small legal action set.
-- [StarCraft example](https://github.com/phyous/tsai-sc): bounded actions, recorded model probabilities, and explicit victory checks.
-- [StarCraft Twitter post](https://x.com/literallydenis/status/2100622868878868603): found through the public JEV project index; direct retrieval was blocked by Twitter.
-- [TypeSafe launch Twitter post](https://x.com/CompleteSkeptic/status/2099925682726002904): direct retrieval was blocked.
-- [New seed human speedrun](https://www.speedrun.com/mc/runs/yoex3d0z).
-- [Previous seed report](https://www.reddit.com/r/minecraftseeds/comments/m6vjbd/): Java 1.16 seed and portal coordinates.
-- [One-cycle guide](https://mcsr.info/speedrunning/one-cycle): bed support, cover, and timing.
-- [Mineflayer](https://github.com/PrismarineJS/mineflayer), [Pathfinder](https://github.com/PrismarineJS/mineflayer-pathfinder), and [Prismarine Viewer](https://github.com/PrismarineJS/prismarine-viewer).
-- [Official Astra model documentation](https://developers.openai.com/api/docs/models/gpt-6-astra).
+After 48 observations, Pip tracks up to 48 recent travel attempts. A new position must lie at least 1.5 blocks from the earlier trace. The comparison skips the last 12 observations so small steps can add up, while recent expansions are checked separately. After at least 24 attempts with no expansion, Pip can ask whether a different action precedes reaching new ground. Pip also remembers one actual position from each of up to 1,024 older occupied cells. The policy chooses an opening and watches up to six travel attempts. Unsuccessful openings rotate out locally when alternatives exist. A stationary check of a sound can pause a test. Injuries, missing observations and interruptions cancel it.
 
-## Combat implementation
+During a search for new ground, Pip can use up to 384 recent observations to compare routes of up to four previously traveled links. He weighs earlier departures, expansions and visit counts. A change nearby invalidates old predictions there. A connection exists only in the direction he observed. The map lists completed tests separately from estimates. The scores affect choices during a search, leaving rewards, safety reactions and free choices intact.
 
-`end-combat.mjs` offers one bounded bed attack. JEV chooses the action. The action places one bed, aims at it, and waits for the observed head to enter the attack window before one use command. It aborts if the player loses cover or breath enters cover. The local test improved from 11 to 46 damage per bed after aiming first and tightening the window. A later prepared test used seven beds to kill the dragon and ended with 13 health, without damage protection. Its evidence is `combat-lab/eight-bed-test-03.jsonl`. This test used a local test driver, prepared items, and a prepared dragon approach. The first full sequence with Sol and JEV succeeded in `practice-02`.
+When offering a comparison to local Qwen3, Pip includes only aggregate counts of samples and distinct occupied cells from the map, plus a signal when its range has stopped growing. Coordinates, terrain, routes and private notes stay out of the request.
 
-`observer/DragonObserver.java` adds a read-only observation call to the server dragon tick. Its HTTP endpoint is local only. Build it with `./build-observer.sh`. No part of this sensor grants items, moves the player, changes health, or changes the dragon AI.
+### Learning spatial projects
 
-`combat-probe.mjs` is a local test driver hardcoded to port 25577. It does not call either model and must never be presented as a model-controlled run. The `combat-lab` files include prepared positions, items, and other test changes.
+Open `First Contact/Mind/Spatial memory.md` to see what changed at a place. The checkpoint remembers up to 384 observed positions and 64 revisions. Looking away supplies no evidence that a position is empty. `Mind/Concepts.md` records recurring arrangements of two to four nearby surfaces. The labels ignore names, compass heading and absolute position. `Mind/Identity.md` compares what followed each arrangement with recent experience. A positive score can reflect coincidence.
 
-The bed timing research also used [AltoClef's bed-combat source](https://github.com/gaucho-matrero/altoclef/blob/main/src/main/java/adris/altoclef/tasks/speedrun/KillEnderDragonWithBedsTask.java). The action implementation in this project is separate.
+After 24 measured outcomes, Pip can propose a project for an arrangement with at least three samples and an above-average score. `Mind/Imagination.md` shows candidate paths of one to four links. Every link needs two attempts and at least one observed success. Local Qwen3 8B can choose between up to six candidates using temporary IDs and counts. If it is busy or unavailable, Pip uses the highest ranked local plan. Stale suggestions expire. A planned change can influence which visible face Pip tries after a similar change worked. A prediction cannot count as a sighting.
 
-## Recording and control limits
+`Mind/Active projects.md` separates measured attempts from opportunities where the next action was unavailable. Pip checks the first action before proposing a project and again after the adviser replies. On some directed decisions he specifically tests that link, choosing from the matching live actions. Each step needs fresh evidence. If a link depends on an edit, just seeing the shape again is insufficient. Four misses, eight consecutive directed checks without a usable action or 96 steps without progress retire a project.
 
-The final route is fixed in `optimization/nether/config.json`. Astra receives game state and route observations; JEV selects bounded actions. Mineflayer performs pathfinding and timed block interactions. This is not screenshot-only or individual-key control. The native view mirrors the bot state. Its camera uses small turns, and its inventory screens show the current item and cursor state. The final run used no live operator guidance or repairs.
+`Mind/Long-term ambitions.md` records the results. Pip can connect the next six measured outcomes to a completed sequence, or to a confirmed change revisited up to 2,048 actions later. Revisit evidence requires leaving the area, waiting at least 32 actions and seeing the same surfaces at the original positions. Injury or contradictory evidence breaks that connection. The scores influence future planning and leave training rewards unchanged.
 
-A recording can contain several capture files if the agent needs a code update. Preserve all active gameplay. Mark each update pause in the combined video. Report deaths and pauses; do not describe such a recording as a deathless or uninterrupted run.
+These private tables start empty in an existing save. The old action logs lack full scene observations. No building type, design, object meaning or construction objective is supplied. The planner can pursue small arrangements and makes no guarantee of developing a larger design.
 
-The new native video is one continuous capture. Add the information strip with `node overlay.mjs nether-final-02`. Check it with `node verify-run.mjs nether-final-02 nether-final-02 full-playthrough-overlay.mp4`. To rebuild the older viewer video, run `node assemble-video.mjs recorded-06`; check it with `node verify-run.mjs recorded-06`. The raw capture files, action log, video manifest, and world are preserved. The older viewer manifest records its development pauses; those do not apply to the new continuous recording. The overlay marks the exit event as complete. The current code prevents another game action after victory.
+### Existing controls and learning
 
-A test in the separate lab showed that a long fall into an End portal can carry fall damage into the End. That proposed action was rejected. The recorded player used short, checked downward mining steps instead.
+- **What Pip gets.** Mineflayer supplies controls, physics and structured observations. Pip samples nearby surfaces with short sight lines, senses movement, inventory, injury and nearby entities, and tries actions including use and placement. The inventory grid starts small. An observed interaction can reveal more input cells. Pip places candidate inputs, checks the server preview, takes a result or returns the inputs and measures what changed. There are no recipe lookups, supplied seed, routes, item meanings or required game milestones.
+- **What learns from scratch.** A small network with 512 sparse inputs, 24 hidden units and three outputs learns action value, the chance of a visible effect and the chance of an inventory gain. It trains online and revisits recent samples. Its weights, random generator and evidence persist. Humans designed the controls, sensory features, reward signals, emergency responses and kinds of questions Pip can ask. This is a structured learning experiment. Pip does not learn perception from pixels.
+- **What Pip can invent.** Pip can repeat a working layout and plan several steps from earlier results. It chooses again after each step. It cannot add a motor control or save an arbitrary sequence as a single action. The learner senses health and air. Only the spectator sees the food meter. Empty-hand use targets a surface and there is no eating control.
+- **How it picks a goal.** Pip uses its own history of gains, patterns, interactions and losses to propose goals. After 12 completed voluntary observations, it can start a search even without a known route. Five human-designed motives reflect gaps in recent experience. Curiosity responds to rare discoveries, competence to mixed outcomes, autonomy to limited movement, survival to injury and understanding to differences worth testing again. Recently pursued motives lose priority. A goal can continue across sunrise. Stalled searches expire.
+- **How it chooses while pursuing a goal.** The network receives the current aim, stage and progress. Once those initial observations exist, at least one in four ordinary balanced choices stays open to free exploration, even during an experiment. Alarms, encounters and manual focus settings take precedence. A reserved choice can still use the learned policy. It carries no goal, sequence or comparison bonus.
+- **What it predicts.** Each observed action in similar surroundings keeps up to 12 recent results. The outcome estimate is `(hits + 1) / (measurements + 2)`. Unknown effects stay unknown. The estimates can influence scores on directed steps. Two consecutive actions can become a reusable skill after at least three observed successes, at least 75% success and a matching latest result. Pip chooses again after the first action. A later failure withdraws support. A repeated association can be coincidental.
+- **Where to see the evidence.** Open `First Contact/Mind.md` in the private vault for current ambitions, beliefs with approximate confidence ranges, comparisons, skills and sunrise summaries. These pages link to the measured steps. Editing a generated page protects it from automatic replacement. Text in these pages never trains the network. The checkpoint retains the original model and starts the new observation tables empty.
+- **When a question rests.** Six consecutive completed trials with the same effect or lack of effect set a test aside. A contrary observation can reopen it even on a free step. Different wording and morning reviews use the same check. Travel comparisons and surveys use two agreeing studies under similar conditions. Changed movement comparisons, new labels and new regions can reopen them. Pip leaves six actions between routine studies and skips the adviser when there is no test. A project to try new layouts needs an untested arrangement that the current controls can actually offer. This says nothing about every possible arrangement.
+- **Small differences.** The journal keeps both averages even when a different movement wins by a fraction of a block. If every measured move falls short of 0.6 blocks in two studies, Pip sets the comparison aside. Later free trials can reopen it. An incomplete travel study leaves a 32-step pause in the same conditions.
+- **Unfinished experiments.** A stopped dig or skipped attempt can still teach timing and safety. It supplies no effect label, no surprise bonus and no evidence for a question. The first load derives completed trial counts from the recorded training steps. Raw attempts and prior training remain intact. The journal records the interruption source when available.
+- **Older evidence.** When a test leaves the 1,024-entry working table, Pip retains its completed counts, run and step references in a compact index of up to 4,096 other tests. Reusing the test brings its counts back into working memory. Older details remain in the journal and recordings.
+- **What Pip can see about space.** The network gets coarse ranges to visible surfaces by height and direction, a target’s relative position and its exposed face. Unseen directions are unknown. Pip can recall recent glimpses from the same cell for 24 decisions. The learner never reads the spectator map.
+- **Where Pip looks.** Pip can look straight up, straight down or level while keeping the same heading. Horizontal turns return the gaze to level. The 72 sight lines rotate with the camera and stop at the first surface within ten blocks. Pip remembers coarse distances above and below separately. Each look has its own trial history. As with other turns, a measured effect means a different kind of surface entered view. The model learns from discoveries and subsequent outcomes without a special reward for looking or a rule about when to dig.
+- **How Pip combines controls.** Pip can walk or jump forward, backward or sideways, or jump in place. It can also try an empty-hand interaction or placement after holding any of those movements for 2, 5 or 8 physics ticks. These are human-selected timing options. Pip has to choose the target and timing from what it can see. If the chosen face leaves sight or reach, the click is skipped and its effect stays unknown. The spectator reports the greatest rise observed while holding a stationary jump or before a timed jump click. Travel still measures horizontal distance after the action. An in-place jump is excluded from the six travel attempts used to assess mobility.
+- **Learning from timing.** Each combination has its own trial history. The model compares timings for the same sampled target, with ordinary clicks still available. Trying another timing shares the original action’s novelty budget. Placement still needs a matching server response. Plain travel comparisons and ordinary interaction studies keep their original controls. A repeat experiment can revisit the exact combination. No target, material, building technique or direction is designated as useful.
+- **How movement affects learning.** The last six settled movement attempts within 48 decisions supply a measured range. At most one move of 0.6 blocks and a span under two blocks suggests limited movement. At least three such moves across three separated positions spanning at least three blocks suggest greater mobility. Other windows remain uncertain. An initial reading earns nothing. A transition shares a return adjustment of −0.9 for a loss or +0.75 for a recovery across up to eight earlier changes near its onset. Each direction has a 48-decision cooldown. Damage, respawn and connection loss break the sequence. See `Learning.md` for the original steps and adjustments. These thresholds are human choices. There is no special reward or penalty for a particular surface, direction or escape strategy.
+- **What counts as placed.** The observed label at the touched face must match the item. If something else appears, Pip remembers that response and can recall it on a later try. Different labels can also describe different forms of an item. Earlier counts include surface changes without a verified match. Those notes remain readable, but a new goal that relies on placement needs a confirmed example.
+- **What counts as new.** Pip remembers confirmed edits and items held during the last 64 actions. Reversing a change to the same material in the same spot or regaining a familiar item loses its novelty bonus. Real discoveries still count. Any ordinary action taking over one second costs 0.03 reward per extra second, capped at 0.18. This excludes pauses between actions and leaves safety feedback intact. Mining remains available everywhere it was before. The journal links reversals to the original step.
+- **Free exploration.** The viewer distinguishes a model pick from a random trial. Every control keeps a chance in ordinary exploration. After six steps near one spot, the extra free trials favor uncertain results that take less time to measure. The network still sees the approximate effect rate. No game labels receive a special weight.
+- **How those extra trials work.** With `s` effects over `n` attempts, set `p = (s + 1) / (n + 2)`. Within the last 64 steps, count timed voluntary uses of the same control as `u`. Let `t` be mean seconds for the exact action key in that window, with a minimum and default of one. Weight the extra draws by `p × (1 − p) / (3 + u) / t`, averaging over each control’s available targets. This is a sampling heuristic. It lets Pip revisit a familiar action after a break. A different target gets its own time estimate. The extra weighting leaves the usual random trials, goal choices, safety responses and directed experiments alone.
+- **Mining time.** The motor has a 12-second limit for every surface, within the 16-second connection deadline. The model receives no lookup of breaking times. An expired attempt is recorded separately from a safety interruption. Surface changes need a server update and are measured independently of inventory gains. Older notes saying “Digging stopped” include attempts canceled by the former seven-second limit.
+- **Slow replies.** A menu counts when its contents arrive. An ordinary use can also be confirmed by a server update at the touched surface. If neither reply arrives within four seconds after settling, Pip reconnects without training on a presumed failure. A dig with no confirmed change gets up to 1.8 more seconds for a late update within the existing deadline. A refusal or injury can end that wait early. “Digging attempted” means no change was confirmed in that time.
+- **What the language model does.** Local pretrained `qwen3:8b` can choose an offered study ID and a yes/no guess from anonymous observations. In a separate request it sees only anonymous counts, picks two observed actions in comparable conditions and selects an outcome whose measured rates differed. Pip derives a prediction from the earlier rates and checks it on three fresh trials per action. Ties and timeouts are inconclusive. Harm comparisons are observational. Small samples suggest further tests. The optional [chat endpoint](https://docs.ollama.com/api/chat) cannot supply prose, actions, rewards or evidence to the learner. Unavailable or invalid responses leave selection to the local sampler.
+- **When the game falls behind.** Pip picks its own experiments locally for six minutes after two interrupted attempts in eight steps, a one-minute system load of twice the available processor count, or a game clock advancing at under half speed over at least ten seconds. This gives the optional study adviser time to idle. Play and training continue. The dawn diary has its own separate request.
+- **Staying alive.** Injury, low air and death interrupt ordinary study. Pip compares recovery actions separately for ordinary steps, signs of a creature, and a clear sighting in reach. No response is designated a success in advance. A hostile encounter earns a bonus only after a matching hit and server credit. A whole night counts only with continuous evidence from nightfall to dawn. Interrupted nights receive no survival credit.
+- **Creature senses.** A 140° horizontal sweep checks exposed points on monsters up to 24 blocks away. Pip can remember the last point it saw for six seconds. A real creature sound supplies a rough direction for two seconds. The network gets observations about direction, motion and distance. Attention to nearby movement can pause tasks before a hit, and a fresh observation delays the end of recovery. The game client’s hostile category limits which creatures can trigger this response. Contact still requires a fresh clear sighting within three blocks. The HUD distinguishes direct sight, memory and sound. The third-person camera can see things Pip has missed.
+- **Learning which sounds deserve attention.** Pip observes what follows a noise for ten seconds. A burst of the same sound from one of eight directions starts only one check at a time. Each of the last 16 distinct sounds has its own counts. The model never sees a sound name. A sighting or injury counts as a warning. Low air interrupts the check. With up to eight recent outcomes for that sound and direction, Pip estimates the chance of a warning as `(warnings + 1) / (checks + 2)`. Below 20% the sound stays audible and available to the model while ordinary actions can continue. These settings are human choices. The observations come from play. A warning restores caution immediately. Moving four blocks from the local reference point, a gap of over two seconds in observation, a minute without the cue or reconnecting clears the relevant estimate. The journal retains the prior counts and records familiar cues heard during actions. No sound reveals an unseen creature’s identity or location.
+- **At sunrise.** Pip reviews findings and failed predictions, rehearses up to 32 saved examples drawn from across the day and tries to repeat a feasible observation. Rehearsal does not increase the count of new experience. The first completed action of the next day seals the public account of the previous day.
+
+## Notebook and diary
+
+Open `Minecraft Field Notes` as a vault. Start in `First Contact/Thinking.md`.
+
+| Note or folder | Purpose |
+| --- | --- |
+| Intention | Set `mode` to `run`, `pause` or `stop`. Set `focus` to `balanced`, `travel`, `interact` or `craft`. |
+| Thinking, Goals, Questions | Follow the current decision, goal, competing possibilities and experiment. |
+| Learning, Survival, Discoveries | Inspect measured effects, setbacks, recoveries and first observations. |
+| Short-term memory | Today’s measured results, recent attempts and the previous sunrise’s selected test. |
+| Long-term memory, Briefs | Repeated findings across different days, counterexamples and the short review for each completed day. |
+| Journal | Full recent evidence, then a compact result under every original step heading. |
+| Daily review, Reviews | Inspect the day's data, replayed examples and any subsequent replication. |
+| Reflections | Read Pip’s first-person diary and follow the links to supporting steps. |
+| Episodes | Play completed daily videos and inspect the publishing queue. |
+| Memory | Machine-readable checkpoint reloaded between actions. Keep it with its matching save. |
+
+Pause disconnects the player with Java still running. Stop shuts down the session. Return the mode to run before restarting. Keep personal notes in Intention or separate pages. Pip generates the other pages. Their prose does not control the agent.
+
+### How memory changes at dawn
+
+After the first recorded action of a new day, the background review sends up to 12 anonymous groups of measurements to local Qwen3 1.7B. It selects up to three. Qwen3 8B compares the shortlist with earlier results and chooses a follow-up. Both use [Ollama’s structured output](https://docs.ollama.com/capabilities/structured-outputs) on loopback. The replies can only select existing IDs. A missing model or invalid answer falls back to local rules. Earlier days are reconstructed from recorded outcomes, without inventing missing trials.
+
+Pip keeps playing while the review runs. For up to 40 choices it leaves room for the result. The reviewer gets priority candidates that were possible at dawn. When none are available, the suggestion stays in the notebook. Pip checks the scene and its safety again before testing. The short-term note distinguishes the suggestion from the test that actually ran. The next brief links both measurements of a completed morning test to the earlier observation, even when neither result matched.
+
+The study adviser can see measured counts from earlier days for a matching test. Only observations on two or more distinct days enter long-term patterns. The working index holds at most 23 records. Private briefs and raw journal text stay out of the public diary.
+
+The journal compactor compresses closed, fully recorded pages after verifying a lossless copy. The current page, older unrecorded history, videos, original event logs and action checkpoint stay intact. Keep `runs/explorer/journal-archive` and `runs/explorer/sunrise` with the notebook and world.
+
+- `node explorer/consolidate.mjs --step 43304` reads one full original entry locally.
+- `node explorer/consolidate.mjs --notes-only` catches up missing briefs without compacting pages.
+- `node explorer/consolidate.mjs --sunrise` retries a missed sunrise. Completed selections are reused.
+- `node explorer/consolidate.mjs --restore` verifies and restores the archived pages, preserving edited summaries and disabling further compaction. After checking the restored files, move `runs/explorer/sunrise/keep-full-pages` aside to resume compaction.
+
+The diary uses the same restricted event projection as the public timeline. Each entry pairs a finding with a reflection, a question for tomorrow and supporting steps. A second, independent call to the local model can supply a short question about life using only the theme and totals. Only a bounded English question that passes vocabulary and format checks can appear. A written prompt covers unavailable or unsuitable output. The page marks the source, earlier reconstructions and partial recordings. Reflections never feed back into action selection.
+
+Run `npm run reflect` to catch up missing local entries. Repeated checks reuse questions saved against the same evidence. The website publisher can also catch up after an interruption. A day without a recording gets no invented entry. The archive starts with the first usable recording.
+
+Search the archive by day, title or first discovery. The search runs in the reader’s browser. An entry can connect a last attempt before dawn to an earlier goal and recovery. When a story repeats, Pip can revisit a matching experiment from the last seven entries and link both measurements. Comparable results require the same question, type of observation and trial count. Other conditions can differ.
+
+For days with a recorded uncertainty-weighted trial, the timeline and diary evidence include **Mining during free exploration**. It counts completed choices outside goals, studies and emergency responses. It separates model picks, uniform random trials and draws weighted by observed results. The final count shows how many free digs undid a confirmed placement in the last 64 steps. A reversal can be useful, for instance when collecting something after using it.
+
+Once the timing-aware sampler has run, this report also shows the share of free exploration spent mining. The clock runs from the recorded choice to its result, including settling time. The sampler itself times only the action. The report omits the percentage if any start or end is missing, the interval is invalid or a single choice takes over 30 seconds. Older published entries keep their original evidence.
+
+## Spectator page and YouTube Live
+
+Read the [launch and rollback checklist](docs/launch.md) before enabling an external channel. Use separate terminals for the running player, timeline publisher and encoder.
+
+1. Run `npm run capture -- 24` with the local player active to create or replace the labeled replay. Inspect the result in `runs/explorer/broadcast/replay.mp4`.
+2. Run `npm run site:build` to assemble `dist/pip`. The build copies only selected assets and public JSON. Serve this directory over HTTP. Never serve the project, the notebook or the recordings.
+3. For the authorized deployment, `npm run site:sync` updates public JSON over SFTP about every 15 seconds. The local file `runs/explorer/site.json` supplies enablement, host, user and absolute paths to the existing deployment identity and pinned host records. The remote directory must already exist. The script sends the summary last and never receives game commands. Stop it with Ctrl+C.
+4. Verify the chosen channel, public visibility and audience in YouTube Studio, and check the camera with `npm run check:live`. Start `npm run live` and use the one-time [local setup form](http://127.0.0.1:3079/) within ten minutes. Use a YouTube [HLS ingestion](https://developers.google.com/youtube/data/live/guides/hls-ingestion) stream key. Keep that key out of commands, files, URLs in chat and the public site. The encoder produces 720p30 H.264 with stereo AAC.
+5. Confirm Studio is receiving the correct feed, go live on the approved channel and verify public playback. Run `npm run embed -- '<public YouTube watch URL>'` to connect the website player. An active encoder acknowledgement is required. The site returns to the replay when the sender stops and the publisher updates. Use `npm run embed -- --clear` to remove the link manually. Stop the sender and check that the broadcast ended in Studio.
+
+## Daily short videos
+
+The recorder captures gameplay even when nobody is watching. At a day boundary the local renderer creates a vertical MP4 with captions, original game sounds and music. Inspect a day without finalizing it with `npm run film -- 5 --preview`. To retry a missing completed episode, use `npm run film -- 5`. Finalizing a day also refreshes the queue and may submit jobs if publishing was enabled.
+
+`npm run queue` shows the local shortlist without making external requests. The three strongest eligible episodes from the previous New York date are assigned to 9 a.m., 2 p.m. and 7 p.m. Eastern. Ranking uses discoveries, breakthroughs, working layouts, surprises and exploration. Expired slots stay local.
+
+Only after linking your own accounts, use `npm run connect` in an interactive terminal. It checks the [Upload-Post profile](https://docs.upload-post.com/api/user-profiles/), asks for the [ElevenLabs](https://elevenlabs.io/docs/api-reference/text-to-speech/convert-with-timestamps) key for the Talia stock voice, and asks for visibility, audience and explicit enablement. The keys are stored in a private local file. Enabling this feature can spend voice credits and schedule [uploads](https://docs.upload-post.com/api/upload-video/) to both TikTok and YouTube Shorts. `npm run publish` runs the enabled workflow manually. Check ambiguous requests against the provider and both platforms before retrying. `npm run disconnect` removes local credentials. It cannot cancel remote jobs.
+
+## Verification and recovery
+
+```sh
+npm run lint
+npm run typecheck
+npm test
+npm run check:world
+npm run check:world -- --night
+npm run check:audio
+npm run check:live
+npm run check:site
+```
+
+The world tests use an isolated Java server with disposable fixtures. The longer variant observes a full night. The audio check uses Chrome. The live check needs a running local spectator and exercises encoding without sending a stream to YouTube. The browser check uses real recordings and the replay, including the historical discovery of a crafting table on Day 5. The unit suite runs without a game save, accounts or API keys.
+
+Stop Pip and publishers before backing up or restoring `runs/explorer/` and `Minecraft Field Notes/First Contact/` together. Protect the local accounts, deployment settings and publishing ledger. Never rewind the delivery ledger across real posts. The world, recordings, notebook and films grow over time. Recording pauses on low disk space.
+
+There is no database migration. Existing notebooks retain their journal. A legacy notebook starts a new trainable policy at the next step. A change from the old distance-based objective resets the value output and replay buffer while retaining the learned representation and outcome predictors. Recent safety, goal and review history can be reconstructed from recorded steps. Roll back code and its matching stopped data together, reinstall with `npm ci`, then follow the site and channel rollback instructions in the launch checklist.
